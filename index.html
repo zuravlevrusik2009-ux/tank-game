@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tank Prototype — этап 1: один танк</title>
+    <style>
+      html, body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #000;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        color: #fff;
+        user-select: none;
+      }
+      #app { position: fixed; inset: 0; }
+      #app canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
+
+      /* Прицел строго по центру экрана */
+      #crosshair {
+        position: fixed;
+        left: 50%;
+        top: 50%;
+        width: 48px;
+        height: 48px;
+        margin: -24px 0 0 -24px;
+        pointer-events: none;
+      }
+
+      /* Маркер ствола: центральная ТОЧКА — куда РЕАЛЬНО попадёт выстрел (с учётом положения башни и
+         гравитации), всегда видна. КОЛЬЦО вокруг неё — индикатор перезарядки:
+           • после выстрела кольцо пустое (тусклый контур), затем по часовой стрелке заполняется красно-оранжевой дугой;
+           • когда орудие заряжено — кольцо цельное, светло-зелёное, один раз пульсирует.
+         Основной прицел (перекрестие по центру) показывает, куда смотрит камера, и никак не меняется. */
+      #gunMarker {
+        position: fixed;
+        left: 0;
+        top: 0;
+        width: 36px;
+        height: 36px;
+        pointer-events: none;
+        will-change: transform;
+        display: none;
+      }
+      #gunRing { display: block; width: 100%; height: 100%; overflow: visible; }
+      #gunRing circle { fill: none; }
+      #gunRing .shade { stroke: rgba(0, 0, 0, 0.3); stroke-width: 3.4; }        /* подложка для контраста */
+      #gunRing .track { stroke: rgba(255, 255, 255, 0.24); stroke-width: 1.2; } /* пустой контур */
+      #gunRing .arc { stroke: #ff8a65; stroke-width: 1.6; opacity: 0.9; }       /* идёт перезарядка */
+      #gunRing .dot-shade { fill: rgba(0, 0, 0, 0.55); stroke: none; }
+      #gunRing .dot { fill: #ffe08a; stroke: none; }                            /* точка попадания */
+      #gunMarker.ready .track { stroke: transparent; }
+      #gunMarker.ready .arc { stroke: #c9f8b2; stroke-width: 2; opacity: 1; }   /* готово к выстрелу */
+      /* Если точка попадания за краем экрана, маркер прижимается к краю; точка тогда приглушена */
+      #gunMarker.edge .dot-shade, #gunMarker.edge .dot { opacity: 0.35; }
+      #gunRing.pulse { animation: ringPulse 0.45s ease-out; }
+      @keyframes ringPulse {
+        0% { transform: scale(1); }
+        35% { transform: scale(1.16); }
+        100% { transform: scale(1); }
+      }
+
+      #hud {
+        position: fixed;
+        left: 146px; /* правее тактического виджета (16 px отступ + 116 px виджет + 14 px зазор) */
+        bottom: 14px;
+        pointer-events: none;
+        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+        line-height: 1.35;
+      }
+      #hudTank { font-size: 13px; opacity: 0.85; }
+      #hudSpeed { font-size: 28px; font-weight: 700; letter-spacing: 0.5px; }
+      #hudKeys { font-size: 12px; opacity: 0.75; margin-top: 4px; }
+
+      #hint {
+        position: fixed;
+        left: 50%;
+        top: 14%;
+        transform: translateX(-50%);
+        padding: 10px 18px;
+        border-radius: 8px;
+        background: rgba(10, 14, 10, 0.62);
+        font-size: 15px;
+        text-align: center;
+        pointer-events: none;
+        max-width: 80vw;
+      }
+      #hint small { display: block; opacity: 0.7; margin-top: 4px; font-size: 12px; }
+
+      /* Снайперская оптика (ПКМ): круглое поле зрения, затемнённое по краям, и сетка в милах.
+         Прозрачность (opacity) выставляет ui.js синхронно с переходом камеры; радиус круга --scope-r — тоже он. */
+      #scope {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        opacity: 0;
+        --scope-r: 200px;
+      }
+      #scopeVignette {
+        position: absolute;
+        inset: 0;
+        background: radial-gradient(
+          circle at 50% 50%,
+          rgba(0, 0, 0, 0) 0,
+          rgba(0, 0, 0, 0) calc(var(--scope-r) * 0.62),
+          rgba(0, 0, 0, 0.38) calc(var(--scope-r) * 0.92),
+          rgba(0, 0, 0, 0.9) calc(var(--scope-r) * 0.985),
+          #000 var(--scope-r)
+        );
+      }
+      #scopeReticle { position: absolute; left: 0; top: 0; overflow: visible; }
+      .reticle-label {
+        font: 600 9px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        fill: #0c0d0b;
+        stroke: rgba(255, 255, 255, 0.6);
+        stroke-width: 2.4px;
+        paint-order: stroke;
+      }
+
+      /* Тактический виджет в левом нижнем углу: корпус и башня танка (вид сверху) на компасе.
+         Верх виджета = направление взгляда камеры. Корпус повёрнут на (курс корпуса − взгляд камеры),
+         башня — ещё на (угол башни относительно корпуса), поэтому ствол показывает ТОЧНЫЙ угол к корпусу,
+         а кольцо с буквами С/В/Ю/З вращается и показывает стороны света. Всё рисует ui.js (updateTactical). */
+      #tactical {
+        position: fixed;
+        left: 16px;
+        bottom: 14px;
+        width: 116px;
+        height: 116px;
+        pointer-events: none;
+      }
+      #tactical svg { display: block; width: 116px; height: 116px; overflow: visible; }
+      .tw-bg { fill: rgba(6, 15, 13, 0.6); }
+      .tw-ring { fill: none; stroke: rgba(130, 205, 185, 0.62); stroke-width: 1; }
+      .tw-range { fill: none; stroke: rgba(130, 205, 185, 0.16); stroke-width: 0.8; stroke-dasharray: 2 3; }
+      .tw-tick { stroke: rgba(130, 205, 185, 0.5); stroke-width: 0.8; }
+      .tw-tick.major { stroke: rgba(160, 228, 206, 0.8); stroke-width: 1; }
+      .tw-card {
+        fill: rgba(150, 220, 200, 0.82);
+        font: 600 8px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        text-anchor: middle;
+        dominant-baseline: central;
+      }
+      .tw-card.north { fill: #e2fff4; }
+      .tw-aim { stroke: rgba(160, 235, 210, 0.38); stroke-width: 0.8; stroke-dasharray: 2 2; }
+      .tw-track { fill: rgba(60, 110, 96, 0.4); stroke: rgba(120, 200, 175, 0.85); stroke-width: 1; stroke-linejoin: round; }
+      .tw-tread { stroke: rgba(120, 200, 175, 0.38); stroke-width: 0.8; stroke-dasharray: 1.6 2.2; }
+      .tw-hull { fill: rgba(80, 150, 130, 0.24); stroke: rgba(135, 218, 193, 0.95); stroke-width: 1.1; stroke-linejoin: round; }
+      .tw-nose { fill: none; stroke: rgba(135, 218, 193, 0.7); stroke-width: 0.9; stroke-linejoin: round; stroke-linecap: round; }
+      .tw-turret { fill: rgba(120, 210, 185, 0.32); stroke: #b8f5de; stroke-width: 1.1; stroke-linejoin: round; }
+      .tw-barrel { stroke: #d7fff1; stroke-width: 1.9; stroke-linecap: butt; }
+      .tw-brake { fill: #d7fff1; }
+      .tw-pivot { fill: #0b1a17; stroke: #b8f5de; stroke-width: 0.9; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <svg id="crosshair" viewBox="0 0 48 48" aria-hidden="true">
+      <defs>
+        <g id="ch">
+          <path d="M24 13V19M24 29V35M13 24H19M29 24H35" fill="none" />
+          <circle cx="24" cy="24" r="1.2" />
+        </g>
+      </defs>
+      <use href="#ch" stroke="rgba(0,0,0,0.65)" fill="rgba(0,0,0,0.65)" stroke-width="3.6" stroke-linecap="round" />
+      <use href="#ch" stroke="#f1ffd9" fill="#f1ffd9" stroke-width="1.7" stroke-linecap="round" />
+    </svg>
+
+    <!-- Маркер ствола: кольцо = перезарядка, точка в центре = точка попадания орудия -->
+    <!-- Снайперская оптика: виньетка и сетка (ui.js строит сетку по FOV прицела) -->
+    <div id="scope" aria-hidden="true">
+      <div id="scopeVignette"></div>
+      <svg id="scopeReticle"></svg>
+    </div>
+
+    <div id="gunMarker">
+      <svg id="gunRing" viewBox="0 0 36 36" aria-hidden="true">
+        <circle class="shade" cx="18" cy="18" r="14" />
+        <circle class="track" cx="18" cy="18" r="14" />
+        <!-- дуга начинается сверху (поворот −90°) и идёт по часовой стрелке; pathLength=100 → длина в процентах -->
+        <circle id="gunArc" class="arc" cx="18" cy="18" r="14" pathLength="100"
+                stroke-dasharray="100 100" transform="rotate(-90 18 18)" />
+        <circle class="dot-shade" cx="18" cy="18" r="2.9" />
+        <circle class="dot" cx="18" cy="18" r="1.9" />
+      </svg>
+    </div>
+
+    <!-- Тактический виджет: корпус и башня на компасе (ui.js → updateTactical). Начало координат SVG — центр круга -->
+    <div id="tactical" aria-hidden="true">
+      <svg viewBox="-58 -58 116 116">
+        <circle class="tw-bg" r="57" />
+        <circle class="tw-range" r="38" />
+        <g id="twTicks"></g>
+        <circle class="tw-ring" r="57" />
+        <text id="twN" class="tw-card north">С</text>
+        <text id="twE" class="tw-card">В</text>
+        <text id="twS" class="tw-card">Ю</text>
+        <text id="twW" class="tw-card">З</text>
+        <!-- взгляд камеры — всегда вверх -->
+        <line class="tw-aim" x1="0" y1="-41" x2="0" y2="-51" />
+        <g id="twHull">
+          <rect class="tw-track" x="-21" y="-24" width="10" height="48" rx="3.5" />
+          <rect class="tw-track" x="11" y="-24" width="10" height="48" rx="3.5" />
+          <line class="tw-tread" x1="-16" y1="-20" x2="-16" y2="20" />
+          <line class="tw-tread" x1="16" y1="-20" x2="16" y2="20" />
+          <polygon class="tw-hull" points="-11,24 11,24 11,-12 7,-24 -7,-24 -11,-12" />
+          <polyline class="tw-nose" points="-4.5,-17 0,-21.5 4.5,-17" />
+          <g id="twTurret">
+            <polygon class="tw-turret" points="-2.6,-8 2.6,-8 6.2,-4.6 7,0.5 6.4,3.5 5.4,3.7 3.4,11.5 -3.4,11.5 -5.4,3.7 -6.4,3.5 -7,0.5 -6.2,-4.6" />
+            <line class="tw-barrel" x1="0" y1="-8" x2="0" y2="-34" />
+            <rect class="tw-brake" x="-2.5" y="-39" width="5" height="6" />
+            <circle class="tw-pivot" r="1.7" />
+          </g>
+        </g>
+      </svg>
+    </div>
+
+    <div id="hud">
+      <div id="hudTank"></div>
+      <div id="hudSpeed">0 км/ч</div>
+      <div id="hudKeys">W/S — газ/тормоз · A/D — поворот · мышь — башня · ЛКМ — выстрел · ПКМ — прицел · Esc — отпустить мышь</div>
+    </div>
+
+    <div id="hint">
+      Кликните по сцене, чтобы захватить мышь · затем ЛКМ — выстрел, ПКМ — снайперский прицел
+      <small>Если захват не работает — удерживайте правую кнопку мыши и двигайте ею; короткий клик правой кнопкой — прицел</small>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
