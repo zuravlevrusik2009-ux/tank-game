@@ -55,12 +55,15 @@ const DEFAULTS = {
   c0: [1, 1, 1], c1: null, drag: 0, grav: 0, minPx: 0,
 };
 
+const DECAL_SEGS = 8; // ячеек в стороне сетки следа от взрыва (след 2.4–3.6 м → ячейка ≈ 0.4 м)
+
 class ParticleSystem {
   constructor(scene, capacity, additive, renderOrder) {
     const n = capacity;
     this.n = n;
     this.next = 0;
     this.alive = 0;
+    this.groundFn = null; // (x, z) → высота земли; задаётся через Effects.setGround
 
     // атрибуты для GPU
     this.pos = new Float32Array(n * 3);
@@ -157,6 +160,17 @@ class ParticleSystem {
       const vz = this.vel[i3 + 2] * k;
       this.vel[i3] = vx; this.vel[i3 + 1] = vy; this.vel[i3 + 2] = vz;
       this.pos[i3] += vx * dt; this.pos[i3 + 1] += vy * dt; this.pos[i3 + 2] += vz * dt;
+      // Падающие частицы (комья земли, искры: grav > 0) не уходят под рельеф: ложатся на землю и чуть подскакивают.
+      // Дым и огонь (grav ≤ 0) не проверяем — они поднимаются вверх и живут недолго, это экономит вызовы.
+      if (this.groundFn && this.grav[i] > 0) {
+        const gy = this.groundFn(this.pos[i3], this.pos[i3 + 2]) + 0.05;
+        if (this.pos[i3 + 1] < gy) {
+          this.pos[i3 + 1] = gy;
+          if (vy < 0) this.vel[i3 + 1] = -vy * 0.25;
+          this.vel[i3] *= 0.6;
+          this.vel[i3 + 2] *= 0.6;
+        }
+      }
 
       this.sizeA[i] = this.s0[i] + (this.s1[i] - this.s0[i]) * t;
       this.alphaA[i] = this.a0[i] * Math.pow(1 - t, this.fadePow[i]) * Math.min(1, t / 0.06);
@@ -233,10 +247,14 @@ export class Effects {
 
     // следы-подпалины
     this.decalTex = makeScorchTexture();
-    this.decalGeo = new THREE.PlaneGeometry(1, 1);
+    // Эталонная сетка 1 × 1 (DECAL_SEGS × DECAL_SEGS ячеек): у каждого следа своя копия, потому что на земле
+    // вершины следа ставятся на рельеф (getGroundHeight), а на стенах след остаётся плоским.
+    this.decalGeo = new THREE.PlaneGeometry(1, 1, DECAL_SEGS, DECAL_SEGS);
+    this.groundFn = null;
     this.decalMat = new THREE.MeshBasicMaterial({
       map: this.decalTex,
       transparent: true,
+      side: THREE.DoubleSide,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -4,
@@ -418,10 +436,17 @@ export class Effects {
     return out.addScaledVector(n, bias).normalize();
   }
 
+  /** Задать функцию высоты земли (x, z) → y: по ней ложатся следы и отскакивают комья земли. */
+  setGround(fn) {
+    this.groundFn = fn;
+    this.smoke.groundFn = fn;
+    this.fire.groundFn = fn;
+  }
+
   _addDecal(hit, k) {
     let mesh;
     if (this.decals.length < EFFECTS_CONFIG.maxDecals) {
-      mesh = new THREE.Mesh(this.decalGeo, this.decalMat);
+      mesh = new THREE.Mesh(this.decalGeo.clone(), this.decalMat);
       mesh.renderOrder = 2;
       this.scene.add(mesh);
       this.decals.push(mesh);
@@ -430,11 +455,37 @@ export class Effects {
       this.decalCursor = (this.decalCursor + 1) % this.decals.length;
     }
     const size = rand(2.4, 3.6) * k;
-    mesh.scale.set(size, size, 1);
-    mesh.position.set(hit.x + hit.nx * 0.03, hit.y + hit.ny * 0.03, hit.z + hit.nz * 0.03);
-    this._q.setFromUnitVectors(Z_AXIS, this._n.set(hit.nx, hit.ny, hit.nz));
-    this._q2.setFromAxisAngle(Z_AXIS, rand(0, Math.PI * 2));
-    mesh.quaternion.copy(this._q).multiply(this._q2);
+    const pos = mesh.geometry.attributes.position;
+    const base = this.decalGeo.attributes.position; // эталон: единичный квадрат в плоскости XY
+
+    if (hit.surface === 'ground' && this.groundFn) {
+      // След на земле: каждая вершина сетки стоит на реальной высоте рельефа (+ небольшой подъём против мерцания).
+      // Геометрия задана сразу в мировых координатах, поэтому преобразования меша — единичные.
+      // Отображение (u, v) → (x, z) = (u, −v) сохраняет направление обхода граней (лицом вверх).
+      const a = rand(0, Math.PI * 2);
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      for (let i = 0; i < pos.count; i++) {
+        const lx = base.getX(i) * size;
+        const lz = -base.getY(i) * size;
+        const wx = hit.x + lx * ca + lz * sa;
+        const wz = hit.z - lx * sa + lz * ca;
+        pos.setXYZ(i, wx, this.groundFn(wx, wz) + 0.05, wz);
+      }
+      mesh.position.set(0, 0, 0);
+      mesh.quaternion.identity();
+      mesh.scale.set(1, 1, 1);
+    } else {
+      // След на стене/крыше: плоский квадрат по нормали попадания (как раньше).
+      for (let i = 0; i < pos.count; i++) pos.setXYZ(i, base.getX(i), base.getY(i), 0);
+      mesh.scale.set(size, size, 1);
+      mesh.position.set(hit.x + hit.nx * 0.03, hit.y + hit.ny * 0.03, hit.z + hit.nz * 0.03);
+      this._q.setFromUnitVectors(Z_AXIS, this._n.set(hit.nx, hit.ny, hit.nz));
+      this._q2.setFromAxisAngle(Z_AXIS, rand(0, Math.PI * 2));
+      mesh.quaternion.copy(this._q).multiply(this._q2);
+    }
+    pos.needsUpdate = true;
+    mesh.geometry.computeBoundingSphere(); // иначе отсечение по пирамиде видимости считало бы по старым вершинам
   }
 
   _addRing(hit, k) {

@@ -28,20 +28,26 @@
 //
 // ── ТАКТИЧЕСКИЙ ВИДЖЕТ (слева внизу) ─────────────────────────────────────────────────────────────
 // Круглый компас с силуэтом танка сверху. Верх виджета — направление взгляда камеры (туда же смотрит прицел).
-//   • Корпус повёрнут на (курс корпуса − взгляд камеры): видно, как стоит корпус относительно того, куда вы смотрите.
-//   • Башня — потомок корпуса и повёрнута на (угол башни − курс корпуса): ствол показывает ТОЧНЫЙ угол орудия к корпусу
-//     (если башня доворачивается к прицелу, виден остаток доворота).
-//   • Кольцо с буквами С/В/Ю/З вращается: север — это направление −Z мира (курс 0), восток — +X.
+//   • Корпус — строгий векторный силуэт (гусеницы с насечками траков, прямая корма, трапециевидная лобовая деталь) —
+//     повёрнут на (курс корпуса − взгляд камеры): видно, как стоит корпус относительно того, куда вы смотрите.
+//   • Башня со стволом — потомок корпуса и повёрнута на (угол башни − курс корпуса) вокруг оси погона: ствол показывает
+//     ТОЧНЫЙ угол орудия к корпусу (если башня доворачивается к прицелу, виден остаток доворота). Обновляется каждый кадр.
+//   • Кольцо с буквами С/В/Ю/З вращается: север — это направление −Z мира (курс 0), восток — +X. Засечки — каждые 30°.
+//   • Размер задаёт CSS-переменная --tw-size (index.html); геометрия рисуется в координатах viewBox (1 единица = 1 px при 176).
 // Все углы приводятся к [−π, π) — числа в transform не растут. В SVG положительный поворот идёт ПО часовой стрелке, а
 // курсы танка и камеры растут ПРОТИВ часовой (как rotation.y), поэтому в transform везде стоит минус.
 //
 // ── СНАЙПЕРСКИЙ ПРИЦЕЛ ───────────────────────────────────────────────────────────────────────────
 //   • Когда камера переходит в прицел (cam.sniperBlend → 1), поверх сцены плавно появляется оптика: круглое поле
-//     зрения с затемнением по краям (виньетка) и сетка в милах. Обычное перекрестие гаснет.
-//   • Сетка построена по реальному FOV прицела: расстояние между рисками соответствует угловым милам
-//     (1 мил = 1/1000 рад), т.е. риска «10» отстоит от центра ровно на 10 мил в мире (проверено проекцией).
-//     Риски стоят каждые 5 мил, длинные — каждые 10, подписаны — каждые 20. По вертикали это поправки на падение
-//     снаряда (на 150 м при 260 м/с снаряд падает на ≈ 11 мил), по горизонтали — упреждение на движущуюся цель.
+//     зрения с затемнением по краям (виньетка) и тонкая строгая сетка. Обычное перекрестие гаснет.
+//   • Сетка (в стиле немецкой/советской танковой оптики), без цифр:
+//       – шеврон «^» в центре: его вершина — точка прицеливания (ствол, ровно по центру экрана);
+//       – слева и справа от центра — короткие деления поправок на упреждение: шаг reticleLeadMil мил;
+//       – вниз от центра — риски падения снаряда для дальностей reticleDropRangesM (по умолчанию 100/200/300/400 м).
+//         Положение каждой риски считается из оружия танка: угол падения ≈ 1000·g·R / (2·v²) мил. Чтобы попасть в цель
+//         на R метрах, совместите цель с риской этой дальности — ствол при этом уйдёт выше цели.
+//   • Деления стоят по реальному FOV прицела: 1 мил = 1/1000 рад, расстояние до риски — точная перспективная
+//     проекция px(m) = (H/2)·tan(m/1000)/tan(fov/2), а не просто m·px/мил.
 //   • Маркер орудия в прицеле остаётся (показывает, куда реально смотрит ствол, пока башня доворачивается),
 //     но удерживается внутри круга прицела — иначе он ушёл бы под чёрную виньетку вместе с кольцом перезарядки.
 
@@ -57,12 +63,20 @@ export const HUD_CONFIG = {
   // снайперская оптика
   scopeRadius: 0.47, // радиус круга прицела в долях от min(ширина, высота) окна
   scopeMarkerPadding: 24, // px — центр маркера орудия не подходит к краю круга прицела ближе, чем на столько
-  reticleMinorMil: 5, // шаг коротких рисок, мил
-  reticleMajorMil: 10, // шаг длинных рисок, мил
-  reticleLabelMil: 20, // шаг подписей, мил
+  reticleLeadMil: 10, // шаг делений упреждения по горизонтали, мил
+  reticleLeadCount: 4, // сколько делений с каждой стороны
+  reticleDropRangesM: [100, 200, 300, 400], // дальности, м, для которых рисуются риски падения снаряда (вниз от центра)
+  reticleCenterGap: 18, // px — пустое место вокруг центра на горизонтальной оси (не закрывает цель)
+  reticleChevron: { halfWidth: 10, height: 9 }, // px — размеры шеврона «^» (вершина в центре экрана)
 
-  // тактический виджет
-  twCardinalRadius: 46, // радиус, на котором стоят буквы сторон света (в единицах viewBox виджета, радиус круга = 57)
+  // режим «Захват точки»
+  captureSegments: 20, // наклонных сегментов в индикаторе захвата (MFD)
+
+  // тактический виджет (единицы viewBox; 1 единица = 1 px при --tw-size: 176px)
+  twRingRadius: 83, // радиус обода компаса
+  twTickMinor: 5, // длина засечек каждые 30°
+  twTickMajor: 8, // длина засечек на сторонах света (каждые 90°)
+  twCardinalRadius: 66, // радиус, на котором стоят буквы сторон света (14 px: внешний край 73 < начала засечек 75)
 };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -100,6 +114,18 @@ function inView(x, y, w, h) {
   return x > -0.25 * w && x < 1.25 * w && y > -0.25 * h && y < 1.25 * h;
 }
 
+/**
+ * Поиск элемента HUD. Ни один элемент не считается обязательным: отсутствующий узел (устаревшая или изменённая разметка,
+ * опечатка в id) иначе роняет конструктор Hud с TypeError — main.js не доходит до рендерера, canvas не создаётся, экран
+ * остаётся чёрным. Здесь элемент возвращается как null, а все обращения к полям элементов защищены ниже, так что игра
+ * запускается и работает с тем интерфейсом, который реально присутствует в DOM.
+ */
+function hudEl(id) {
+  const el = document.getElementById(id);
+  if (!el) console.warn(`[HUD] элемент #${id} не найден — этот виджет пропущен`);
+  return el;
+}
+
 function svgEl(name, attrs) {
   const el = document.createElementNS(SVG_NS, name);
   for (const k in attrs) el.setAttribute(k, attrs[k]);
@@ -109,33 +135,32 @@ function svgEl(name, attrs) {
 export class Hud {
   /**
    * @param {{tank: import('./tank.js').Tank, cam: import('./camera.js').ThirdPersonCamera,
-   *          projectiles: import('./projectiles.js').ProjectileSystem, title?: string}} deps
+   *          projectiles: import('./projectiles.js').ProjectileSystem}} deps
    */
-  constructor({ tank, cam, projectiles, title = '' }) {
+  constructor({ tank, cam, projectiles }) {
     this.tank = tank;
     this.cam = cam;
     this.projectiles = projectiles;
 
-    this.elSpeed = document.getElementById('hudSpeed');
-    this.elHint = document.getElementById('hint');
-    this.elMarker = document.getElementById('gunMarker');
-    this.elRing = document.getElementById('gunRing');
-    this.elArc = document.getElementById('gunArc');
-    this.elCrosshair = document.getElementById('crosshair');
-    this.elScope = document.getElementById('scope');
-    this.elReticle = document.getElementById('scopeReticle');
-    document.getElementById('hudTank').textContent = title;
-    this.elRing.addEventListener('animationend', () => this.elRing.classList.remove('pulse'));
+    this.elSpeed = hudEl('hudSpeedValue'); // только число; «КМ/Ч» — статичная подпись в разметке
+    this.elHint = hudEl('hint');
+    this.elMarker = hudEl('gunMarker');
+    this.elRing = hudEl('gunRing');
+    this.elArc = hudEl('gunArc');
+    this.elCrosshair = hudEl('crosshair');
+    this.elScope = hudEl('scope');
+    this.elReticle = hudEl('scopeReticle');
+    if (this.elRing) this.elRing.addEventListener('animationend', () => this.elRing.classList.remove('pulse'));
 
     // тактический виджет
-    this.elTwHull = document.getElementById('twHull');
-    this.elTwTurret = document.getElementById('twTurret');
-    this.elTwTicks = document.getElementById('twTicks');
+    this.elTwHull = hudEl('twHull');
+    this.elTwTurret = hudEl('twTurret');
+    this.elTwTicks = hudEl('twTicks');
     this.twCards = [
-      { el: document.getElementById('twN'), deg: 0 },
-      { el: document.getElementById('twE'), deg: 90 },
-      { el: document.getElementById('twS'), deg: 180 },
-      { el: document.getElementById('twW'), deg: 270 },
+      { el: hudEl('twN'), deg: 0 },
+      { el: hudEl('twE'), deg: 90 },
+      { el: hudEl('twS'), deg: 180 },
+      { el: hudEl('twW'), deg: 270 },
     ];
     this.buildTactical();
     /** Для проверок: последние углы виджета в градусах SVG (по часовой), как записаны в transform. */
@@ -154,6 +179,7 @@ export class Hud {
     this.tmp = { x: 0, y: 0, nx: 0, ny: 0, dirX: 0, dirY: 0, behind: false };
     this.smooth = { x: 0, y: 0 };
     this.hasPrev = false;
+    this.aimRange = 0; // м — горизонтальная дальность сведения (main.js → setAimRange); 0 — маркер = место падения снаряда
 
     // оптика прицела
     this.scopeOpacity = 0; // 0…1 — насколько проявлена оптика (для CSS и для ограничения маркера)
@@ -161,13 +187,24 @@ export class Hud {
     this.reticle = null; // {cx, cy, R, px(mil), pxPerMil} — геометрия сетки; заполняется в buildReticle()
     this.buildReticle();
 
+    // режим «Захват точки»: верхняя панель и полоса захвата (ui.js только читает срез состояния от режима)
+    this.buildModeHud();
+
     /** Для отладки и проверок: последние рассчитанные значения маркера. */
     this.marker = { rawX: 0, rawY: 0, x: 0, y: 0, edge: false, hit: false, behind: false, distance: 0 };
   }
 
+  /**
+   * Дальность, на которую сведён ствол с лучом камеры (ProjectileSystem.computeGunAim → out.range), м; 0 — сведения нет.
+   * С ней маркер орудия показывает положение снаряда на этой дальности, то есть точно на линии визирования.
+   */
+  setAimRange(range) {
+    this.aimRange = range > 0 ? range : 0;
+  }
+
   /** Подсказка «кликните, чтобы захватить мышь» показывается, пока мышь не захвачена. */
   setPointerLocked(locked) {
-    this.elHint.style.display = locked ? 'none' : 'block';
+    if (this.elHint) this.elHint.style.display = locked ? 'none' : 'block';
   }
 
   /** Окно изменило размер: сетка прицела зависит от размеров экрана. */
@@ -178,8 +215,9 @@ export class Hud {
   /**
    * Вызывать ОДИН раз за кадр, строго после того как обновились танк, башня, ствол и камера.
    * @param {number} dt — секунды
+   * @param {object} [modeState] — срез состояния режима: GameMode.getState() (панель счёта/таймера и полоса захвата)
    */
-  update(dt) {
+  update(dt, modeState) {
     // 1. Матрицы: пишем актуальные позы в matrixWorld, и только потом читаем их (дуло, камера).
     this.tank.rig.root.updateMatrixWorld(true);
     this.cam.aimCamera.updateMatrixWorld(true);
@@ -188,12 +226,15 @@ export class Hud {
     this.updateReloadRing();
     this.updateScope();
     this.updateTactical();
+    if (modeState) this.updateMode(modeState);
     this.updateGunMarker(dt);
   }
 
+  /** Цифровой спидометр: целые км/ч; при движении назад перед числом стоит «-». Подпись «КМ/Ч» задана в разметке. */
   updateSpeed() {
-    const s = this.tank.speed;
-    this.elSpeed.textContent = `${Math.round(Math.abs(s) * 3.6)} км/ч${s < -0.3 ? ' (назад)' : ''}`;
+    const v = this.tank.speed;
+    const kmh = Math.round(Math.abs(v) * 3.6);
+    if (this.elSpeed) this.elSpeed.textContent = (v < -0.3 && kmh > 0 ? '-' : '') + kmh;
   }
 
   /**
@@ -204,33 +245,36 @@ export class Hud {
   updateReloadRing() {
     const tank = this.tank;
     const ready = tank.isReady;
-    this.elArc.style.strokeDasharray = `${(tank.reloadProgress * 100).toFixed(2)} 100`;
-    this.elMarker.classList.toggle('ready', ready);
-    if (ready && !this.wasReady) {
-      this.elRing.classList.remove('pulse');
+    if (this.elArc) this.elArc.style.strokeDasharray = `${(tank.reloadProgress * 100).toFixed(2)} 100`;
+    if (this.elMarker) this.elMarker.classList.toggle('ready', ready);
+    if (ready && !this.wasReady && this.elRing) {
+      if (this.elRing) this.elRing.classList.remove('pulse');
       void this.elRing.getBoundingClientRect(); // сбрасываем анимацию, чтобы она проигралась заново
-      this.elRing.classList.add('pulse');
+      if (this.elRing) this.elRing.classList.add('pulse');
     }
     this.wasReady = ready;
   }
 
   // ───────────── тактический виджет ─────────────
 
-  /** Риски компаса: каждые 30°, длинные — каждые 90°. Группа с ними вращается целиком (updateTactical). */
+  /** Засечки компаса: каждые 30°, на сторонах света (каждые 90°) длиннее. Группа с ними вращается целиком (updateTactical). */
   buildTactical() {
+    const cfg = HUD_CONFIG;
     const g = this.elTwTicks;
+    if (!g) return;
     g.replaceChildren();
+    const R = cfg.twRingRadius;
     for (let a = 0; a < 360; a += 30) {
       const major = a % 90 === 0;
-      const r0 = major ? 50 : 53;
+      const r0 = R - (major ? cfg.twTickMajor : cfg.twTickMinor);
       const rad = (a * Math.PI) / 180;
       g.append(
         svgEl('line', {
           class: major ? 'tw-tick major' : 'tw-tick',
           x1: (r0 * Math.sin(rad)).toFixed(2),
           y1: (-r0 * Math.cos(rad)).toFixed(2),
-          x2: (57 * Math.sin(rad)).toFixed(2),
-          y2: (-57 * Math.cos(rad)).toFixed(2),
+          x2: (R * Math.sin(rad)).toFixed(2),
+          y2: (-R * Math.cos(rad)).toFixed(2),
         })
       );
     }
@@ -251,21 +295,21 @@ export class Hud {
     const t = this.tactical;
     if (Math.abs(hull - t.hull) > 0.05) {
       t.hull = hull;
-      this.elTwHull.setAttribute('transform', `rotate(${hull.toFixed(1)})`);
+      if (this.elTwHull) this.elTwHull.setAttribute('transform', `rotate(${hull.toFixed(1)})`);
     }
     if (Math.abs(turret - t.turret) > 0.05) {
       t.turret = turret;
-      this.elTwTurret.setAttribute('transform', `rotate(${turret.toFixed(1)})`);
+      if (this.elTwTurret) this.elTwTurret.setAttribute('transform', `rotate(${turret.toFixed(1)})`);
     }
     if (!(Math.abs(ring - t.ring) <= 0.05)) { // не «> 0.05»: при t.ring = NaN (первый кадр) должно сработать
       t.ring = ring;
       // риски вращаются вместе с кольцом, буквы остаются вертикальными: их позицию считаем отдельно
-      this.elTwTicks.setAttribute('transform', `rotate(${ring.toFixed(1)})`);
+      if (this.elTwTicks) this.elTwTicks.setAttribute('transform', `rotate(${ring.toFixed(1)})`);
       const r = HUD_CONFIG.twCardinalRadius;
       for (const c of this.twCards) {
         const a = ((c.deg + ring) * Math.PI) / 180;
-        c.el.setAttribute('x', (r * Math.sin(a)).toFixed(2));
-        c.el.setAttribute('y', (-r * Math.cos(a)).toFixed(2));
+        c.el?.setAttribute('x', (r * Math.sin(a)).toFixed(2));
+        c.el?.setAttribute('y', (-r * Math.cos(a)).toFixed(2));
       }
     }
   }
@@ -273,7 +317,8 @@ export class Hud {
   // ───────────── снайперская оптика ─────────────
 
   /**
-   * Строит сетку прицела (SVG) под текущий размер окна и FOV прицела. Вызывается при создании и при resize.
+   * Строит сетку прицела (SVG: шеврон, деления упреждения, риски падения) под текущий размер окна, FOV прицела и оружие танка.
+   * Вызывается при создании и при resize.
    * Экранное смещение для угла m мил: px(m) = (H/2) · tan(m/1000) / tan(fov/2) — точная формула перспективной
    * проекции (а не просто m·px/мил), поэтому риски не расходятся с реальным миром и на краю круга.
    */
@@ -289,61 +334,60 @@ export class Hud {
     this.reticle = { cx, cy, R, px, pxPerMil: px(1) };
 
     // круг оптики для CSS (виньетка рисуется градиентом с радиусом R)
-    this.elScope.style.setProperty('--scope-r', `${R.toFixed(1)}px`);
+    if (this.elScope) this.elScope.style.setProperty('--scope-r', `${R.toFixed(1)}px`);
 
     const svg = this.elReticle;
+    if (!svg) return; // this.reticle посчитан выше: маркер орудия живёт и без SVG-сетки
     svg.replaceChildren();
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
     svg.setAttribute('width', W);
     svg.setAttribute('height', H);
 
-    const GAP = 14; // px — пустое место вокруг центра, чтобы не закрывать цель
-    const END = R * 0.985; // линии не выходят за круг оптики
-    const POST_FROM = px(50); // с какого расстояния оси утолщаются («столбы» по краям поля)
-    const maxMil = Math.floor((END - 8) / px(1)); // дальше этого мила риска не помещается в круг
+    const END = R * 0.985 - 8; // всё рисуем строго внутри круга оптики
+    const f = (v) => v.toFixed(1);
+    const { halfWidth: cw, height: ch } = cfg.reticleChevron;
 
-    let axes = '';
-    let posts = '';
-    let ticks = '';
-    // оси: влево, вправо, вниз — до столбов тонкие, потом толстые; вверх — тонкая без столба
-    axes += `M ${cx - END} ${cy} L ${cx - GAP} ${cy} M ${cx + GAP} ${cy} L ${cx + END} ${cy}`;
-    axes += `M ${cx} ${cy - END} L ${cx} ${cy - GAP} M ${cx} ${cy + GAP} L ${cx} ${cy + END}`;
-    posts += `M ${cx - END} ${cy} L ${cx - POST_FROM} ${cy} M ${cx + POST_FROM} ${cy} L ${cx + END} ${cy}`;
-    posts += `M ${cx} ${cy + POST_FROM} L ${cx} ${cy + END}`;
+    // 1. Шеврон «^»: вершина — в центре экрана (точка прицеливания), «усы» уходят вниз и в стороны.
+    const chevron = `M ${f(cx - cw)} ${f(cy + ch)} L ${f(cx)} ${f(cy)} L ${f(cx + cw)} ${f(cy + ch)}`;
 
-    const labels = [];
-    for (let m = cfg.reticleMinorMil; m <= maxMil; m += cfg.reticleMinorMil) {
-      const major = m % cfg.reticleMajorMil === 0;
-      const half = major ? 6 : 3; // половина длины риски
-      const d = px(m);
-      for (const s of [-1, 1]) {
-        ticks += `M ${cx + s * d} ${cy - half} L ${cx + s * d} ${cy + half}`; // на горизонтальной оси
-        ticks += `M ${cx - half} ${cy + s * d} L ${cx + half} ${cy + s * d}`; // на вертикальной оси
-      }
-      if (m % cfg.reticleLabelMil === 0) {
-        for (const s of [-1, 1]) {
-          labels.push({ x: cx + s * d, y: cy + 19, anchor: 'middle', text: String(m) }); // под горизонтальной осью
-          labels.push({ x: cx + 11, y: cy + s * d + 3, anchor: 'start', text: String(m) }); // справа от вертикальной
-        }
-      }
+    // 2. Горизонталь: деления поправок на упреждение — leadMil, 2·leadMil, … по обе стороны, с разрывом в центре.
+    const leads = [];
+    for (let i = 1; i <= cfg.reticleLeadCount; i++) {
+      const d = px(i * cfg.reticleLeadMil);
+      if (d > END - 8) break;
+      leads.push(d);
+    }
+    const gapH = Math.min(cfg.reticleCenterGap, px(cfg.reticleLeadMil) * 0.7);
+    const leadEnd = leads.length ? leads[leads.length - 1] + 8 : gapH;
+    let axes = `M ${f(cx - leadEnd)} ${f(cy)} L ${f(cx - gapH)} ${f(cy)} M ${f(cx + gapH)} ${f(cy)} L ${f(cx + leadEnd)} ${f(cy)}`;
+    let marks = '';
+    leads.forEach((d, i) => {
+      const half = i % 2 === 0 ? 3 : 4.5; // чередуем короткие и чуть более длинные деления
+      for (const s of [-1, 1]) marks += `M ${f(cx + s * d)} ${f(cy - half)} L ${f(cx + s * d)} ${f(cy + half)} `;
+    });
+
+    // 3. Вертикаль вниз: риски падения снаряда. Угол падения для дальности R: 1000·g·R / (2·v²) мил (малые углы).
+    const weapon = this.tank.config && this.tank.config.weapon;
+    const drops = weapon
+      ? cfg.reticleDropRangesM
+          .map((range) => px((1000 * weapon.gravity * range) / (2 * weapon.muzzleVelocity * weapon.muzzleVelocity)))
+          .filter((d) => d < END - 8)
+      : [];
+    if (drops.length) {
+      const top = cy + ch + 5; // ось начинается под шевроном
+      axes += ` M ${f(cx)} ${f(top)} L ${f(cx)} ${f(cy + drops[drops.length - 1] + 8)}`;
+      drops.forEach((d, i) => {
+        const half = i % 2 === 0 ? 4 : 6;
+        marks += `M ${f(cx - half)} ${f(cy + d)} L ${f(cx + half)} ${f(cy + d)} `;
+      });
     }
 
-    const halo = { fill: 'none', stroke: 'rgba(255,255,255,0.42)', 'stroke-linecap': 'butt' };
-    const core = { fill: 'none', stroke: '#0c0d0b', 'stroke-linecap': 'butt' };
+    // слои: слабый светлый ореол (читаемость на тёмной земле) → оси → деления → шеврон
     svg.append(
-      svgEl('path', { ...halo, 'stroke-width': 3.4, d: axes + ticks }),
-      svgEl('path', { ...halo, 'stroke-width': 5, d: posts }),
-      svgEl('path', { ...core, 'stroke-width': 1.2, d: axes + ticks }),
-      svgEl('path', { ...core, 'stroke-width': 2.8, d: posts })
-    );
-    for (const l of labels) {
-      const t = svgEl('text', { x: l.x, y: l.y, 'text-anchor': l.anchor, class: 'reticle-label' });
-      t.textContent = l.text;
-      svg.append(t);
-    }
-    svg.append(
-      svgEl('circle', { cx, cy, r: 3.2, fill: 'rgba(255,255,255,0.55)' }),
-      svgEl('circle', { cx, cy, r: 1.7, fill: '#0c0d0b' })
+      svgEl('path', { class: 'rt-halo', d: `${axes} ${marks} ${chevron}` }),
+      svgEl('path', { class: 'rt-axis', d: axes }),
+      svgEl('path', { class: 'rt-mark', d: marks }),
+      svgEl('path', { class: 'rt-chevron', d: chevron })
     );
   }
 
@@ -354,9 +398,142 @@ export class Hud {
     this.scopeOpacity = k;
     if (Math.abs(k - this._lastScopeOpacity) > 1e-3) {
       this._lastScopeOpacity = k;
-      this.elScope.style.opacity = k.toFixed(3);
-      this.elCrosshair.style.opacity = (1 - k).toFixed(3);
+      if (this.elScope) this.elScope.style.opacity = k.toFixed(3);
+      if (this.elCrosshair) this.elCrosshair.style.opacity = (1 - k).toFixed(3);
     }
+  }
+
+  // ───────────── режим «Захват точки»: бортовой терминал ─────────────
+
+  /**
+   * Верхняя панель (полосы счёта, таймер, ряд квадратиков точек) и полоса захвата. Разметка и стили — в index.html;
+   * здесь только поиск элементов и генерация сегментов полосы захвата. Все значения кладём в DOM лишь когда они изменились.
+   */
+  buildModeHud() {
+    this.elModePanel = hudEl('modePanel');
+    this.elTimer = hudEl('modeTimer');
+    this.elBarAlly = hudEl('barAlly');
+    this.elBarEnemy = hudEl('barEnemy');
+    this.elPoints = hudEl('modePoints');
+    this.elCaptureBar = hudEl('captureBar');
+    this.elCaptureStatus = hudEl('captureStatus');
+    this.elCaptureSegs = hudEl('captureSegs');
+    // Терминал режима — НЕ обязательная часть интерфейса: если какого-то узла нет (другая разметка, опечатка в id),
+    // играть всё равно можно. Поэтому отсутствующие узлы не роняют весь HUD, а отключают только индикатор захвата.
+    const nodes = { modePanel: this.elModePanel, modeTimer: this.elTimer, barAlly: this.elBarAlly, barEnemy: this.elBarEnemy, modePoints: this.elPoints, captureBar: this.elCaptureBar, captureStatus: this.elCaptureStatus, captureSegs: this.elCaptureSegs };
+    const absent = Object.keys(nodes).filter((k) => !nodes[k]);
+    this.modeHud = absent.length === 0;
+    if (!this.modeHud) {
+      console.warn('[HUD] нет узлов терминала режима:', absent.join(', '), '— индикатор захвата отключён, остальной интерфейс работает');
+      return;
+    }
+    if (this.elCaptureSegs) this.elCaptureSegs.replaceChildren();
+    this.captureSegs = []; // наклонные сегменты MFD (скос задаёт CSS)
+    for (let i = 0; i < HUD_CONFIG.captureSegments; i++) {
+      const seg = document.createElement('i');
+      if (this.elCaptureSegs) this.elCaptureSegs.append(seg);
+      this.captureSegs.push(seg);
+    }
+    this.pointEls = []; // квадратики точек: {root, fill, letter, owner, fillPct, label}
+    this.modeCache = { shown: false, timer: '', ally: -1, enemy: -1, barShown: false, segs: -1, side: '', contested: false, status: '' };
+  }
+
+  /** Обновляет терминал по срезу GameMode.getState(): {timeLeft, allyScore, enemyScore, allyMax, enemyMax, point | points}. */
+  updateMode(st) {
+    if (!this.modeHud) return; // терминала режима нет (см. buildModeHud) — остальной HUD работает как обычно
+    const m = this.modeCache;
+    if (!m.shown) {
+      m.shown = true;
+      this.elModePanel?.classList.add('show'); // плавное появление: opacity + translateY, 0.3 с (CSS)
+    }
+
+    // таймер MM:SS (округление вверх: на старте 10:00, в конце 00:00)
+    const t = Math.max(0, Math.ceil(st.timeLeft - 1e-9));
+    const timer = `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+    if (timer !== m.timer) {
+      m.timer = timer;
+      if (this.elTimer) this.elTimer.textContent = timer;
+    }
+
+    // полосы счёта: союзники растут справа налево, враг — слева направо (якоря в CSS), ширина — доля от максимума
+    const ally = clamp(st.allyScore / st.allyMax, 0, 1) * 100;
+    const enemy = clamp(st.enemyScore / st.enemyMax, 0, 1) * 100;
+    if (Math.abs(ally - m.ally) > 0.01) {
+      m.ally = ally;
+      if (this.elBarAlly) this.elBarAlly.style.width = `${ally.toFixed(2)}%`;
+    }
+    if (Math.abs(enemy - m.enemy) > 0.01) {
+      m.enemy = enemy;
+      if (this.elBarEnemy) this.elBarEnemy.style.width = `${enemy.toFixed(2)}%`;
+    }
+
+    // ряд квадратиков точек (сейчас одна — «A»)
+    const points = st.points || [st.point];
+    while (this.pointEls.length < points.length) this.addPointSquare();
+    points.forEach((p, i) => {
+      const el = this.pointEls[i];
+      if (el.owner !== p.owner) {
+        el.owner = p.owner;
+        el.root.className = `mh-point ${p.owner}`; // цвет по владельцу, перекраска — CSS transition 0.5 с
+      }
+      const pct = Math.round(Math.abs(p.value) * 1000) / 10; // заливка снизу вверх пропорционально |value|
+      if (pct !== el.fillPct) {
+        el.fillPct = pct;
+        el.fill.style.height = `${pct}%`;
+      }
+      if (p.label !== el.label) {
+        el.label = p.label;
+        el.letter.textContent = p.label;
+      }
+    });
+
+    // полоса захвата: видна, только когда игрок в зоне одной из точек
+    const mine = points.find((p) => p.playerInZone);
+    if (!!mine !== m.barShown) {
+      m.barShown = !!mine;
+      this.elCaptureBar?.classList.toggle('show', !!mine); // opacity + translateY 6 px, 0.3 с (CSS)
+    }
+    if (mine) {
+      // заполнено round(|value| · 20) сегментов; цвет — по стороне, которая ведёт (знак value)
+      const n = Math.round(Math.abs(mine.value) * this.captureSegs.length);
+      const side = mine.value > 0 ? 'ally' : mine.value < 0 ? 'enemy' : '';
+      if (n !== m.segs) {
+        m.segs = n;
+        // Заполнение идёт СПРАВА НАЛЕВО: горят n ПРАВЫХ сегментов, а новая ячейка при росте прогресса зажигается слева от уже
+        // горящих. Плавность границы — CSS-переход 0.15 с на каждом сегменте (index.html: #captureSegs i), а не щелчок.
+        const total = this.captureSegs.length;
+        this.captureSegs.forEach((seg, i) => seg.classList.toggle('on', i >= total - n));
+      }
+      if (side !== m.side) {
+        m.side = side;
+        if (this.elCaptureBar) this.elCaptureBar.classList.toggle('ally', side === 'ally');
+        if (this.elCaptureBar) this.elCaptureBar.classList.toggle('enemy', side === 'enemy');
+      }
+      if (!!mine.contested !== m.contested) {
+        m.contested = !!mine.contested;
+        this.elCaptureBar?.classList.toggle('contested', m.contested); // горящие сегменты плавно пульсируют, статус — янтарный
+      }
+      // Строка статуса над сегментами: при равных силах — «БЛОКИРОВКА [ ! ]», иначе — процент захвата (та же величина, что на сегментах)
+      const status = m.contested ? 'БЛОКИРОВКА [ ! ]' : `ЗАХВАТ [ ${Math.round(Math.abs(mine.value) * 100)}% ]`;
+      if (status !== m.status) {
+        m.status = status;
+        if (this.elCaptureStatus) this.elCaptureStatus.textContent = status;
+      }
+    }
+  }
+
+  /** Добавляет в ряд под таймером ещё один квадратик точки: рамка, заливка снизу вверх и буква поверх. */
+  addPointSquare() {
+    const root = document.createElement('div');
+    root.className = 'mh-point neutral';
+    const fill = document.createElement('div');
+    fill.className = 'pf';
+    const letter = document.createElement('span');
+    letter.className = 'pl';
+    letter.textContent = String.fromCharCode(65 + this.pointEls.length); // A, B, C… до прихода label из состояния
+    root.append(fill, letter);
+    if (this.elPoints) this.elPoints.append(root);
+    this.pointEls.push({ root, fill, letter, owner: 'neutral', fillPct: -1, label: letter.textContent });
   }
 
   // ───────────── маркер орудия ─────────────
@@ -371,7 +548,7 @@ export class Hud {
     // 2. Точка попадания. Дуло и направление ствола — из актуальных матриц (ось −Z узла дула);
     //    танк стрелка в луч не попадает (ignore = tank).
     tank.getMuzzle(this.muzzle, this.dir);
-    const hit = projectiles.predictImpact(this.muzzle, this.dir, tank.config.weapon, this.raw, tank);
+    const hit = projectiles.predictImpact(this.muzzle, this.dir, tank.config.weapon, this.raw, tank, this.aimRange);
     this.marker.hit = hit;
 
     // Страховка: точка должна быть конечной и впереди/рядом с танком. Если расчёт не дал валидной точки —
@@ -445,9 +622,9 @@ export class Hud {
     const half = HUD_CONFIG.markerSize / 2;
     const px = Math.round(smooth.x * 10) / 10;
     const py = Math.round(smooth.y * 10) / 10;
-    this.elMarker.style.display = 'block';
-    this.elMarker.style.transform = `translate3d(${px - half}px, ${py - half}px, 0)`;
-    this.elMarker.classList.toggle('edge', edge);
+    if (this.elMarker) this.elMarker.style.display = 'block';
+    if (this.elMarker) this.elMarker.style.transform = `translate3d(${px - half}px, ${py - half}px, 0)`;
+    if (this.elMarker) this.elMarker.classList.toggle('edge', edge);
 
     const m = this.marker;
     m.rawX = tx;

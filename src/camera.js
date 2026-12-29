@@ -36,17 +36,22 @@ export const CAMERA_CONFIG = {
   fov: 62,
   distance: 10.5,          // м от опорной точки до камеры
   minDistance: 2.5,        // м — штатная минимальная длина подвеса (у препятствий камера может стать ближе)
-  pivotHeight: 3.0,        // м над землёй — опорная точка над башней при взгляде в горизонт
+  pivotHeight: 3.0,        // м над землёй ПОД ТАНКОМ — опорная точка над башней при взгляде в горизонт
   pivotLiftOnLookUp: 1.2,  // м — насколько приподнимается pivot при полном подъёме взгляда (pitch = maxPitch)
   pivotLiftSharpness: 9,   // 1/с — как быстро подвес догоняет новую высоту
+  groundFollowSharpness: 12, // 1/с — как быстро опорная точка следует за высотой земли под танком (рельеф)
   followSharpness: 18,     // 1/с — жёсткость слежения за танком (было 7). Отставание на скорости ≈ v / followSharpness:
                            // при 22 м/с камера «опаздывает» на ~1.2 м (при 7 было ~3.1 м)
   distanceReturnSharpness: 3, // 1/с — как быстро подвес возвращается на полную длину
   collisionMargin: 0.5,    // м — запас до стен, м
   raySafetyMargin: 0.45,   // м — дополнительный запас луча (шаг raycastBlocked = 0.4 м)
-  minHeight: 0.8,          // м — ниже этой высоты камера не опускается
+  minHeight: 0.8,          // м — ниже этой высоты НАД ЗЕМЛЁЙ ПОД КАМЕРОЙ (getGroundHeight) камера не опускается
   groundClearance: 0.25,   // м — дополнительный запас от земли при ограничении длины подвеса
   mouseSensitivity: 0.0022, // рад на пиксель мыши (при базовом FOV)
+  // Сведение ствола с лучом взгляда (ProjectileSystem.computeGunAim): ствол поднимается так, чтобы снаряд пришёл в точку под
+  // перекрестием — но не дальше этой дистанции от камеры. Если луч уходит в небо/к горизонту, сводим ровно на неё.
+  convergenceSniper: 300, // м — снайперский режим (камера в оптике на башне)
+  convergenceThirdPerson: 175, // м — вид от 3-го лица (камера за танком: параллакс по высоте ~4 м и по длине ~10 м)
   minPitch: -35 * DEG,     // вниз
   maxPitch: 25 * DEG,      // вверх
   startPitch: 6 * DEG,
@@ -88,6 +93,8 @@ export class ThirdPersonCamera {
     this.yaw = 0; // рад, + влево (как heading у танка)
     this.pitch = config.startPitch; // рад, + вверх
     this.pivot = new THREE.Vector3();
+    this.groundY = 0; // сглаженная высота земли под танком (pivot.y = groundY + pivotLift)
+    this.pivotLift = config.pivotHeight; // высота опорной точки НАД землёй под танком (сглаженная)
     this.distance = config.distance;
     this.initialized = false;
 
@@ -176,6 +183,23 @@ export class ThirdPersonCamera {
     this.pitch = clamp(this.pitch - dyPixels * k, c.minPitch, c.maxPitch);
   }
 
+  /** Дальность сведения ствола с лучом взгляда для текущего вида (снайперский / от 3-го лица), м. */
+  getConvergenceDistance() {
+    return this.sniper ? this.config.convergenceSniper : this.config.convergenceThirdPerson;
+  }
+
+  /**
+   * Луч наведения камеры: начало — позиция прицельной камеры (в прицеле это оптика на башне, в обычном виде — камера
+   * за танком), направление — взгляд по yaw/pitch (единичный вектор, без тряски). Центр экрана и шеврон прицела
+   * смотрят ровно по этому лучу. Нужен, чтобы свести ствол с лучом: ProjectileSystem.computeGunAim.
+   * outOrigin и outDir — объекты с set()/copy() как у THREE.Vector3.
+   */
+  getViewRay(outOrigin, outDir) {
+    const cp = Math.cos(this.pitch);
+    outOrigin.copy(this.aimCamera.position);
+    outDir.set(-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp);
+  }
+
   /** Целевая высота опорной точки: при взгляде вверх подвес поднимается, чтобы камера не легла на землю. */
   targetPivotHeight() {
     const c = this.config;
@@ -187,13 +211,20 @@ export class ThirdPersonCamera {
   update(dt, targetX, targetZ, world) {
     const c = this.config;
 
+    // Высота земли под танком (рельеф). Опорная точка = земля + подъём; земля и подъём сглаживаются отдельно:
+    // на склоне камера плавно едет вверх/вниз вместе с танком, а подъём при взгляде вверх живёт по-старому.
+    const groundTarget = world ? world.getGroundHeight(targetX, targetZ) : 0;
     if (!this.initialized) {
-      this.pivot.set(targetX, this.targetPivotHeight(), targetZ);
+      this.groundY = groundTarget;
+      this.pivotLift = this.targetPivotHeight();
+      this.pivot.set(targetX, this.groundY + this.pivotLift, targetZ);
       this.initialized = true;
     } else {
       this.pivot.x = damp(this.pivot.x, targetX, c.followSharpness, dt);
       this.pivot.z = damp(this.pivot.z, targetZ, c.followSharpness, dt);
-      this.pivot.y = damp(this.pivot.y, this.targetPivotHeight(), c.pivotLiftSharpness, dt);
+      this.groundY = damp(this.groundY, groundTarget, c.groundFollowSharpness, dt);
+      this.pivotLift = damp(this.pivotLift, this.targetPivotHeight(), c.pivotLiftSharpness, dt);
+      this.pivot.y = this.groundY + this.pivotLift;
     }
 
     // Направление взгляда
@@ -210,12 +241,16 @@ export class ThirdPersonCamera {
       safe = world.raycastBlocked(this.pivot.x, this.pivot.y, this.pivot.z, -fx, -fy, -fz, c.distance, margin);
     }
 
+    // Земля под камерой, если подвес имеет длину d (рельеф вместо плоского y = 0).
+    const groundAt = (d) => (world ? world.getGroundHeight(this.pivot.x - fx * d, this.pivot.z - fz * d) : 0);
+
     // Потолок длины подвеса по высоте: camY = pivot.y − fy·d, при взгляде вверх (fy > 0) камера с ростом d
-    // опускается. Ограничиваем d так, чтобы camY ≥ minHeight + groundClearance — это мягче, чем clamp по Y
-    // (камера остаётся на линии взгляда, прицел не «отъезжает» от центра).
+    // опускается. Ограничиваем d так, чтобы camY ≥ земля под камерой + minHeight + groundClearance — это мягче,
+    // чем clamp по Y (камера остаётся на линии взгляда, прицел не «отъезжает» от центра).
+    // Холмы, перекрывающие обзор, отсекает уже raycastBlocked выше (земля там считается препятствием).
     let want = safe;
     if (fy > 1e-4) {
-      const dMax = (this.pivot.y - (c.minHeight + c.groundClearance)) / fy;
+      const dMax = (this.pivot.y - (groundAt(want) + c.minHeight + c.groundClearance)) / fy;
       if (dMax < want) want = Math.max(0, dMax);
     }
 
@@ -227,7 +262,7 @@ export class ThirdPersonCamera {
 
     this._third.set(
       this.pivot.x - fx * this.distance,
-      Math.max(this.pivot.y - fy * this.distance, c.minHeight),
+      Math.max(this.pivot.y - fy * this.distance, groundAt(this.distance) + c.minHeight),
       this.pivot.z - fz * this.distance
     );
 

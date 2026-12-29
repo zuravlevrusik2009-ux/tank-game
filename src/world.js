@@ -1,4 +1,4 @@
-// world.js — плоская карта: земля, небо, свет, препятствия (здания и камни) и их коллизии.
+// world.js — карта с рельефом: земля, небо, свет, препятствия (здания и камни) и их коллизии.
 //
 // Разделение для будущего переноса в Godot:
 //   • ДАННЫЕ карты (BUILDINGS, ROCKS) — простые массивы чисел → станут сценой с StaticBody3D.
@@ -6,7 +6,8 @@
 //     В Godot её заменит физический движок, а tank.js будет вызывать move_and_slide().
 //   • ВИЗУАЛ (методы _build*) — только Three.js, в Godot это просто MeshInstance3D.
 //
-// Координаты: плоскость XZ, высота Y, земля на y = 0. Размер карты: 200 × 200 м.
+// Координаты: плоскость XZ, высота Y. Земля — это getGroundHeight(x, z) (см. блок «РЕЛЬЕФ» ниже), а не y = 0.
+// Размер карты: 200 × 200 м. У препятствий высоты абсолютные: y0 — низ (заглублён в землю), h — верх.
 
 import * as THREE from 'three';
 import { clamp, mulberry32 } from './mathUtils.js';
@@ -38,7 +39,177 @@ const ROCKS = [
   { x: -60, z: 75, r: 5 },
 ];
 
+// Зоны, свободные от препятствий: здания и камни, попавшие в зону, не создаются. Зоны двух видов:
+//   • круг {x, z, radius}: КОНТУР препятствия ближе radius метров к центру;
+//   • квадрат {x, z, halfSize}: контур препятствия пересекает квадрат |dx| ≤ halfSize, |dz| ≤ halfSize.
+// Обе зоны — вокруг точки захвата в центре карты: круг 32 м (как раньше) и квадрат 27 м = зона захвата 50 × 50 (halfSize 25,
+// см. capturePoint.js) + 2 м запаса, чтобы ни одно препятствие не вставало вплотную к угловым вешкам (без квадрата здание
+// (-28,-30) оказывалось в 0.4 м от угла зоны). Затрагивает только генераторы зданий и камней; рельеф
+// (getGroundHeight/getGroundNormal) и стены по краю карты не меняются.
+const OBSTACLE_EXCLUSION_ZONES = [
+  { x: 0, z: 0, radius: 32 },
+  { x: 0, z: 0, halfSize: 27 },
+];
+
+/** Расстояние от точки (px, pz) до контура препятствия: прямоугольник (x, z, w, d, yaw) или круг (x, z, r). 0 — точка внутри. */
+function distanceToFootprint(o, px, pz) {
+  const dx = px - o.x;
+  const dz = pz - o.z;
+  if (o.r !== undefined) return Math.max(0, Math.hypot(dx, dz) - o.r);
+  const c = Math.cos(o.yaw);
+  const s = Math.sin(o.yaw);
+  const lx = dx * c - dz * s; // точка в локальных осях прямоугольника (как в collideCircle)
+  const lz = dx * s + dz * c;
+  return Math.hypot(lx - clamp(lx, -o.w / 2, o.w / 2), lz - clamp(lz, -o.d / 2, o.d / 2));
+}
+
+/** Пересекает ли контур препятствия квадрат зоны (центр x, z; полуразмер halfSize). */
+function footprintTouchesSquare(o, zone) {
+  const inside = (px, pz) => Math.abs(px - zone.x) <= zone.halfSize && Math.abs(pz - zone.z) <= zone.halfSize;
+  if (o.r !== undefined) {
+    const ex = Math.max(0, Math.abs(o.x - zone.x) - zone.halfSize);
+    const ez = Math.max(0, Math.abs(o.z - zone.z) - zone.halfSize);
+    return Math.hypot(ex, ez) < o.r;
+  }
+  if (distanceToFootprint(o, zone.x, zone.z) === 0) return true; // препятствие накрывает центр зоны целиком
+  const c = Math.cos(o.yaw);
+  const s = Math.sin(o.yaw);
+  // обход четырёх сторон прямоугольника с шагом ≤ 0.5 м (локальные оси → мировые: как у rotation.y)
+  const at = (lx, lz) => inside(o.x + lx * c + lz * s, o.z - lx * s + lz * c);
+  const nx = Math.max(1, Math.ceil(o.w / 0.5));
+  const nz = Math.max(1, Math.ceil(o.d / 0.5));
+  for (let i = 0; i <= nx; i++) {
+    const lx = (i / nx - 0.5) * o.w;
+    if (at(lx, -o.d / 2) || at(lx, o.d / 2)) return true;
+  }
+  for (let j = 0; j <= nz; j++) {
+    const lz = (j / nz - 0.5) * o.d;
+    if (at(-o.w / 2, lz) || at(o.w / 2, lz)) return true;
+  }
+  return false;
+}
+
+function inExclusionZone(o) {
+  return OBSTACLE_EXCLUSION_ZONES.some((zone) =>
+    zone.halfSize !== undefined ? footprintTouchesSquare(o, zone) : distanceToFootprint(o, zone.x, zone.z) < zone.radius
+  );
+}
+
 const FOG_COLOR = 0xc9d9e4;
+
+// ───────────────────────────── РЕЛЬЕФ: единая точка правды ─────────────────────────────
+// Высота земли — ОДНА чистая функция getGroundHeight(x, z) (без Three.js, только числа). От неё зависит всё:
+//   • сетка земли (PlaneGeometry) строится по ней, дороги и трава — тоже;
+//   • танк садится на неё (tank.js), камера держится над ней, снаряды и прицел летят по ней (raycast);
+//   • здания, камни, декали и частицы берут высоту оттуда же.
+// Форма карты (зеркальная и по X, и по Z, ось симметрии — центр карты):
+//   • два возвышенных спавна (плато +5.5 м) по краям, на z = ±78, пологий спуск к центру;
+//   • неглубокая чаша в центре и низины-фланги по бокам (x = ±74, до −3 м);
+//   • четыре холма-укрытия (x = ±42, z = ±24) и лёгкая рябь рельефа (на плато она гасится);
+//   • за стенами карты рельеф плавно сходит к нулю и на |x|,|z| ≥ 140 м ровно 0 (дальше — плоская равнина).
+// Уклоны подобраны так, чтобы быть не круче ~14° (проверено перебором по сетке 0.5 м): тяжёлый танк (3 м/с²)
+// спокойно въезжает, а склон ощущается в разгоне (см. tank.js → config.terrain.slopeGravity).
+export const TERRAIN = {
+  spawnZ: 78, // центры площадок спавна: (0, ±78)
+  padHeight: 5.5, // высота плато спавна над «нулевым» уровнем, м
+  moundRadius: [70, 62], // полуоси холма-платформы по X и Z, м
+  padFlat: 0.35, // доля радиуса, внутри которой плато плоское (≈ ±24 × ±22 м)
+  centerDepth: 1.4, // глубина центральной чаши, м
+  flankDepth: 3.2, // глубина боковых низин, м
+  flankX: 74, // x центров низин
+  hillHeight: 2.4, // высота холмов-укрытий, м
+  hillX: 42, hillZ: 24, // их положение (зеркально в 4 четвертях)
+  fadeStart: 100, fadeEnd: 140, // за стенами карты рельеф сходит к нулю
+};
+
+const GROUND_PATCH_HALF = TERRAIN.fadeEnd; // сетка земли покрывает ±140 м — там рельеф уже ровно 0
+const GROUND_CELL = 2; // м — размер ячейки сетки земли
+const ROAD_LIFT = 0.05; // м — на сколько лента дороги приподнята над землёй (против мерцания; ещё есть polygonOffset)
+const BUILDING_EMBED = 0.45; // м — на сколько основание здания заглублено под самую низкую точку земли под ним
+
+/** Верхняя оценка |∇h| (тангенс макс. уклона с запасом). Нужна raycast для безопасного шага по рельефу. */
+const TERRAIN_SLOPE_BOUND = 0.45;
+const NORMAL_EPS = 0.5; // м — шаг центральной разности для нормали
+
+const smoothstep = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const gauss = (dx, dz, sx, sz) => Math.exp(-0.5 * ((dx / sx) ** 2 + (dz / sz) ** 2));
+const fadeOut = (t) => 1 - smoothstep(TERRAIN.fadeStart, TERRAIN.fadeEnd, Math.abs(t));
+
+function moundShape(x, dz) {
+  const r = Math.hypot(x / TERRAIN.moundRadius[0], dz / TERRAIN.moundRadius[1]);
+  return 1 - smoothstep(TERRAIN.padFlat, 1, r); // 1 на плато → 0 на подножии (гладкая S-кривая)
+}
+
+/** Высота земли в точке (x, z), м. Единственный источник правды о рельефе. */
+export function getGroundHeight(x, z) {
+  const T = TERRAIN;
+  const m = moundShape(x, z - T.spawnZ) + moundShape(x, z + T.spawnZ); // 0..1: площадки спавна
+  let y = T.padHeight * m;
+  y -= T.centerDepth * gauss(x, z, 34, 24);
+  y -= T.flankDepth * (gauss(x - T.flankX, z, 17, 46) + gauss(x + T.flankX, z, 17, 46));
+  y += T.hillHeight * (
+    gauss(x - T.hillX, z - T.hillZ, 11, 13) + gauss(x + T.hillX, z - T.hillZ, 11, 13) +
+    gauss(x - T.hillX, z + T.hillZ, 11, 13) + gauss(x + T.hillX, z + T.hillZ, 11, 13)
+  );
+  // Рябь: произведения косинусов чётны по x и по z, поэтому карта остаётся зеркальной; на плато гасится.
+  const roll = 0.5 * Math.cos(x / 13) * Math.cos(z / 16) + 0.12 * Math.cos(x / 7) * Math.cos(z / 9);
+  y += roll * (1 - m);
+  return y * fadeOut(x) * fadeOut(z);
+}
+
+/**
+ * Нормаль земли в точке (x, z) — единичный вектор {x, y, z}, y > 0. Считается градиентом той же высоты
+ * (центральные разности), поэтому всегда согласована с getGroundHeight. out — необязательный объект для результата.
+ */
+export function getGroundNormal(x, z, out = { x: 0, y: 1, z: 0 }) {
+  const e = NORMAL_EPS;
+  const gx = (getGroundHeight(x + e, z) - getGroundHeight(x - e, z)) / (2 * e);
+  const gz = (getGroundHeight(x, z + e) - getGroundHeight(x, z - e)) / (2 * e);
+  const inv = 1 / Math.sqrt(gx * gx + 1 + gz * gz);
+  out.x = -gx * inv;
+  out.y = inv;
+  out.z = -gz * inv;
+  return out;
+}
+
+/** Точки спавна: возвышенные площадки по краям карты, смотрят в центр (heading — как у танка, 0 = на −Z). */
+export const SPAWN_POINTS = [
+  { x: 0, z: TERRAIN.spawnZ, heading: 0 },
+  { x: 0, z: -TERRAIN.spawnZ, heading: Math.PI },
+];
+
+/**
+ * Расстояние t вдоль луча (o + d·t, d — единичный) до первого пересечения с землёй на [0, maxDist] либо −1.
+ * Начало луча обязано быть НАД землёй. «Шагание по сфере»: безопасный шаг = просвет / максимальная скорость
+ * сближения с землёй (−dy + уклон·|dxz|), поэтому над землёй шаги большие, у земли — мелкие. Затем бисекция.
+ */
+const RAY_MIN_STEP = 0.25;
+function terrainHitDistance(ox, oy, oz, dx, dy, dz, maxDist) {
+  const closing = -dy + TERRAIN_SLOPE_BOUND * Math.hypot(dx, dz);
+  if (closing <= 1e-6) return -1; // луч уходит вверх быстрее, чем рельеф может подниматься
+  const below = (t) => oy + dy * t - getGroundHeight(ox + dx * t, oz + dz * t) <= 0;
+  let lo = 0;
+  for (let i = 0; i < 300; i++) {
+    const clearance = oy + dy * lo - getGroundHeight(ox + dx * lo, oz + dz * lo);
+    let hi = lo + Math.max(RAY_MIN_STEP, clearance / closing);
+    const last = hi >= maxDist;
+    if (last) hi = maxDist;
+    if (below(hi)) {
+      for (let k = 0; k < 14; k++) {
+        const mid = 0.5 * (lo + hi);
+        if (below(mid)) hi = mid; else lo = mid;
+      }
+      return hi;
+    }
+    if (last) return -1;
+    lo = hi;
+  }
+  return -1;
+}
+const _GN = { x: 0, y: 1, z: 0 }; // рабочая нормаль для raycast
 
 // Рабочие массивы для raycast (чтобы не создавать мусор каждый вызов).
 const _P = [0, 0, 0];
@@ -208,10 +379,32 @@ export class World {
     return contacts;
   }
 
-  /** Находится ли точка в 3D внутри препятствия (с запасом margin). Нужно камере. */
+  // ───────────── рельеф (методы-обёртки: так танку и остальным не нужно импортировать функции) ─────────────
+
+  /** Высота земли в точке (x, z), м. См. блок «РЕЛЬЕФ» вверху файла. */
+  getGroundHeight(x, z) {
+    return getGroundHeight(x, z);
+  }
+
+  /** Единичная нормаль земли {x, y, z} в точке (x, z). out — необязательный объект для результата. */
+  getGroundNormal(x, z, out) {
+    return getGroundNormal(x, z, out);
+  }
+
+  /**
+   * Находится ли точка в 3D внутри земли или препятствия (с запасом margin). Нужно камере:
+   * холмы блокируют обзор так же, как стены (точка ниже земли + margin считается занятой).
+   */
   isPointBlocked(x, y, z, margin = 0) {
+    return y < getGroundHeight(x, z) + margin || this.isObstacleAt(x, y, z, margin);
+  }
+
+  /** Только препятствия (здания, камни, стены) — без земли. Нужно, например, чтобы не сажать траву внутрь камней. */
+  isObstacleAt(x, y, z, margin = 0) {
     for (const o of this.obstacles) {
-      if (y > o.h + margin) continue;
+      // у пограничных стен верх следует за рельефом: высота стены над землёй постоянна
+      const top = o.wallHeight !== undefined ? getGroundHeight(x, z) + o.wallHeight : o.h;
+      if (y > top + margin) continue;
       if (o.kind === 'circle') {
         const rr = o.r + margin;
         if ((x - o.x) ** 2 + (z - o.z) ** 2 < rr * rr) return true;
@@ -229,16 +422,28 @@ export class World {
   /** Расстояние от начала луча до первого препятствия (шагами), либо maxDist, если свободно. */
   raycastBlocked(ox, oy, oz, dx, dy, dz, maxDist, margin = 0.4) {
     const step = 0.4;
+    const blocked = (t) => this.isPointBlocked(ox + dx * t, oy + dy * t, oz + dz * t, margin);
     for (let t = step; t <= maxDist; t += step) {
-      if (this.isPointBlocked(ox + dx * t, oy + dy * t, oz + dz * t, margin)) return Math.max(0, t - step);
+      if (blocked(t)) {
+        // Нашли занятый шаг [t − step, t]. Уточняем границу бисекцией: на холмах дистанция меняется плавно,
+        // и без уточнения камера подтягивалась бы «ступеньками» по 0.4 м.
+        let lo = t - step;
+        let hi = t;
+        for (let k = 0; k < 6; k++) {
+          const mid = 0.5 * (lo + hi);
+          if (blocked(mid)) hi = mid; else lo = mid;
+        }
+        return Math.max(0, lo);
+      }
     }
     return maxDist;
   }
 
   /**
    * Точный луч: начало (ox, oy, oz), ЕДИНИЧНОЕ направление (dx, dy, dz), длина maxDist.
-   * Ищет ближайшее пересечение с землёй (y = 0), зданиями (повёрнутые прямоугольники высотой h)
-   * и камнями (вертикальные цилиндры). Возвращает {t, x, y, z, nx, ny, nz, surface} или null.
+    * Ищет ближайшее пересечение с рельефом (getGroundHeight), зданиями (повёрнутые прямоугольники от y0 до h)
+    * и камнями (вертикальные цилиндры). Возвращает {t, x, y, z, nx, ny, nz, surface} или null.
+    * У попадания в землю нормаль — реальная нормаль склона (getGroundNormal), а не (0, 1, 0).
    * surface: 'ground' | 'concrete' | 'rock'; нормаль направлена НАРУЖУ поверхности.
    * Если начало луча уже внутри препятствия — попадание в t = 0.
    * ignore — необязательный владелец препятствий, которого луч пропускает (у препятствий мира владельца нет;
@@ -247,16 +452,22 @@ export class World {
    * В Godot это заменит PhysicsRayQueryParameters3D / RayCast3D.
    */
   raycast(ox, oy, oz, dx, dy, dz, maxDist, ignore = null) {
-    if (oy <= 0) return { t: 0, x: ox, y: 0, z: oz, nx: 0, ny: 1, nz: 0, surface: 'ground' };
+    // Начало луча под землёй (дуло в склоне, снаряд ушёл в холм) — попадание сразу, на поверхности.
+    const g0 = getGroundHeight(ox, oz);
+    if (oy <= g0) {
+      const n0 = getGroundNormal(ox, oz, _GN);
+      return { t: 0, x: ox, y: g0, z: oz, nx: n0.x, ny: n0.y, nz: n0.z, surface: 'ground' };
+    }
 
     let bestT = maxDist;
     let nx = 0, ny = 0, nz = 0;
     let surface = null;
 
-    // Земля
-    if (dy < -1e-9) {
-      const t = -oy / dy;
-      if (t <= bestT) { bestT = t; ny = 1; surface = 'ground'; }
+    // Рельеф
+    const tg = terrainHitDistance(ox, oy, oz, dx, dy, dz, maxDist);
+    if (tg >= 0) {
+      const n = getGroundNormal(ox + dx * tg, oz + dz * tg, _GN);
+      bestT = tg; nx = n.x; ny = n.y; nz = n.z; surface = 'ground';
     }
 
     for (const o of this.obstacles) {
@@ -266,7 +477,7 @@ export class World {
         const pz = oz - o.z;
         const r2 = o.r * o.r;
         const c = px * px + pz * pz - r2;
-        if (c < 0 && oy <= o.h) return { t: 0, x: ox, y: oy, z: oz, nx: -dx, ny: -dy, nz: -dz, surface: o.surface };
+        if (c < 0 && oy <= o.h && oy >= o.y0) return { t: 0, x: ox, y: oy, z: oz, nx: -dx, ny: -dy, nz: -dz, surface: o.surface };
         // боковая поверхность цилиндра
         const a = dx * dx + dz * dz;
         if (a > 1e-12) {
@@ -276,7 +487,7 @@ export class World {
             const t = (-b - Math.sqrt(disc)) / a;
             if (t >= 0 && t < bestT) {
               const y = oy + dy * t;
-              if (y >= 0 && y <= o.h) {
+              if (y >= o.y0 && y <= o.h) {
                 bestT = t;
                 nx = (px + dx * t) / o.r; ny = 0; nz = (pz + dz * t) / o.r;
                 surface = o.surface;
@@ -299,7 +510,7 @@ export class World {
         const rz = oz - o.z;
         _P[0] = rx * o.cos - rz * o.sin; _P[1] = oy; _P[2] = rx * o.sin + rz * o.cos;
         _D[0] = dx * o.cos - dz * o.sin; _D[1] = dy; _D[2] = dx * o.sin + dz * o.cos;
-        _LO[0] = -o.hw; _LO[1] = 0; _LO[2] = -o.hd;
+        _LO[0] = -o.hw; _LO[1] = o.y0; _LO[2] = -o.hd;
         _HI[0] = o.hw; _HI[1] = o.h; _HI[2] = o.hd;
         let tmin = -Infinity;
         let tmax = Infinity;
@@ -322,6 +533,13 @@ export class World {
           if (tmin > tmax) { miss = true; break; }
         }
         if (miss || tmax < 0) continue;
+        if (o.wallHeight !== undefined) {
+          // Пограничная стена: её верх = рельеф + wallHeight. Если луч входит в стену выше верха — он её перелетает.
+          const te = Math.max(tmin, 0);
+          const ex = ox + dx * te;
+          const ez = oz + dz * te;
+          if (oy + dy * te > getGroundHeight(ex, ez) + o.wallHeight) continue;
+        }
         if (tmin < 0) return { t: 0, x: ox, y: oy, z: oz, nx: -dx, ny: -dy, nz: -dz, surface: o.surface };
         if (tmin < bestT) {
           bestT = tmin;
@@ -341,8 +559,10 @@ export class World {
 
   /** Двигаем «солнце» (и его тень) за игроком, небо — за камерой. */
   update(focusX, focusZ, cameraPosition) {
-    this.sun.target.position.set(focusX, 0, focusZ);
-    this.sun.position.set(focusX + 55, 95, focusZ + 35);
+    // Освещение не меняем — только следим, чтобы рамка теней ехала за землёй под игроком, а не за уровнем y = 0.
+    const gy = getGroundHeight(focusX, focusZ);
+    this.sun.target.position.set(focusX, gy, focusZ);
+    this.sun.position.set(focusX + 55, gy + 95, focusZ + 35);
     this.sun.target.updateMatrixWorld();
     this.sky.position.copy(cameraPosition);
   }
@@ -402,16 +622,51 @@ export class World {
   }
 
   _buildGround() {
-    const tex = makeGroundTexture();
-    tex.repeat.set(75, 75); // тайл = 16 м
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(1200, 1200).rotateX(-Math.PI / 2),
-      new THREE.MeshStandardMaterial({ map: tex, roughness: 1, metalness: 0 })
-    );
+    const tex = makeGroundTexture(); // тайл = 16 м; UV считаем сами по мировым координатам (u = x/16, v = z/16)
+    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 1, metalness: 0 });
+    const TILE = 16;
+
+    // Основная сетка: PlaneGeometry 280 × 280 м с ячейкой 2 м, вершины сдвинуты ровно на getGroundHeight(x, z),
+    // нормали — из getGroundNormal (тот же градиент, что у физики). Вершины лежат на чётных координатах, поэтому
+    // линия стен карты (x, z = ±100) проходит точно по рёбрам сетки.
+    const half = GROUND_PATCH_HALF;
+    const cells = (half * 2) / GROUND_CELL;
+    const geo = new THREE.PlaneGeometry(half * 2, half * 2, cells, cells).rotateX(-Math.PI / 2);
+    const pos = geo.attributes.position;
+    const nor = geo.attributes.normal;
+    const uv = geo.attributes.uv;
+    const n = { x: 0, y: 1, z: 0 };
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      pos.setY(i, getGroundHeight(x, z));
+      getGroundNormal(x, z, n);
+      nor.setXYZ(i, n.x, n.y, n.z);
+      uv.setXY(i, x / TILE, z / TILE);
+    }
+    const ground = new THREE.Mesh(geo, mat);
     ground.receiveShadow = true;
     this.scene.add(ground);
 
-    // Две грунтовые дороги — ориентиры на местности.
+    // Дальняя равнина до ±600 м: за пределами сетки рельеф ровно 0, поэтому плоские плиты стыкуются без щелей.
+    const far = 600;
+    const rects = [[-far, -far, -half, far], [half, -far, far, far], [-half, -far, half, -half], [-half, half, half, far]];
+    const fp = [];
+    const fu = [];
+    for (const [x0, z0, x1, z1] of rects) {
+      fp.push(x0, 0, z0, x0, 0, z1, x1, 0, z0, x0, 0, z1, x1, 0, z1, x1, 0, z0);
+      for (let k = 0; k < 18; k += 3) fu.push(fp[fp.length - 18 + k] / TILE, fp[fp.length - 18 + k + 2] / TILE);
+    }
+    const farGeo = new THREE.BufferGeometry();
+    farGeo.setAttribute('position', new THREE.Float32BufferAttribute(fp, 3));
+    farGeo.setAttribute('normal', new THREE.Float32BufferAttribute(fp.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+    farGeo.setAttribute('uv', new THREE.Float32BufferAttribute(fu, 2));
+    const farGround = new THREE.Mesh(farGeo, mat);
+    farGround.receiveShadow = true;
+    this.scene.add(farGround);
+
+    // Две грунтовые дороги — ориентиры на местности. Это ленты, подогнанные под рельеф: каждая вершина ленты
+    // стоит на getGroundHeight + небольшой подъём (иначе лента утонула бы в склонах или повисла над ними).
     const roadMat = new THREE.MeshStandardMaterial({
       map: makeRoadTexture(),
       transparent: true,
@@ -422,9 +677,17 @@ export class World {
       polygonOffsetUnits: -2,
     });
     const road = (width, length, x, z, yaw) => {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(width, length).rotateX(-Math.PI / 2), roadMat);
-      m.position.set(x, 0.02, z);
-      m.rotation.y = yaw;
+      const g = new THREE.PlaneGeometry(width, length, 4, Math.ceil(length / 2)).rotateX(-Math.PI / 2).rotateY(yaw);
+      const p = g.attributes.position;
+      const gn = g.attributes.normal;
+      for (let i = 0; i < p.count; i++) {
+        const wx = p.getX(i) + x;
+        const wz = p.getZ(i) + z;
+        p.setXYZ(i, wx, getGroundHeight(wx, wz) + ROAD_LIFT, wz);
+        getGroundNormal(wx, wz, n);
+        gn.setXYZ(i, n.x, n.y, n.z);
+      }
+      const m = new THREE.Mesh(g, roadMat);
       m.receiveShadow = true;
       this.scene.add(m);
     };
@@ -432,32 +695,62 @@ export class World {
     road(9, 200, 0, -48, Math.PI / 2); // запад–восток
   }
 
-  _addBox({ x, z, w, d, h, yaw }, { windows, tint = 0xffffff }) {
-    // Материалы граней BoxGeometry: [+x, −x, +y, −y, +z, −z]
+  /** Материалы граней BoxGeometry [+x, −x, +y, −y, +z, −z]. H — высота стены (от неё зависит повтор окон). */
+  _facadeMaterials(w, d, H, windows, tint) {
     const sideMat = (len) => {
       const t = this._facadeTex[windows ? 'windows' : 'plain'].clone();
       t.needsUpdate = true;
-      t.repeat.set(Math.max(1, Math.round(len / 4)), Math.max(1, Math.round(h / 3.5)));
+      t.repeat.set(Math.max(1, Math.round(len / 4)), Math.max(1, Math.round(H / 3.5)));
       return new THREE.MeshStandardMaterial({ map: t, color: tint, roughness: 0.95 });
     };
     const matX = sideMat(d);
     const matZ = sideMat(w);
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x5a5853, roughness: 1 });
+    return { mats: [matX, matX, roofMat, roofMat, matZ, matZ], roofMat };
+  }
+
+  /** Высота земли под повёрнутым прямоугольником (сетка 5 × 5 точек): {min, max, center}. */
+  _footprintGround(x, z, w, d, yaw) {
+    const c = Math.cos(yaw);
+    const s = Math.sin(yaw);
+    let min = Infinity;
+    let max = -Infinity;
+    for (let i = -2; i <= 2; i++) {
+      for (let j = -2; j <= 2; j++) {
+        const lx = (i / 2) * (w / 2);
+        const lz = (j / 2) * (d / 2);
+        const gh = getGroundHeight(x + lx * c + lz * s, z - lx * s + lz * c);
+        if (gh < min) min = gh;
+        if (gh > max) max = gh;
+      }
+    }
+    return { min, max, center: getGroundHeight(x, z) };
+  }
+
+  _addBox({ x, z, w, d, h, yaw }, { windows, tint = 0xffffff }) {
+    // Посадка на рельеф. Верх здания = земля в центре + h (но не ниже самой высокой точки земли под ним + 1 м).
+    // Основание заглублено на BUILDING_EMBED под самую НИЗКУЮ точку земли: на склоне стена «фундамента» уходит
+    // вниз до y0, поэтому щели между зданием и землёй на спуске не бывает, а на подъёме здание врезано в склон.
+    const g = this._footprintGround(x, z, w, d, yaw);
+    const y0 = g.min - BUILDING_EMBED;
+    const top = Math.max(g.center + h, g.max + Math.min(h, 1));
+    const H = top - y0; // полная высота коробки, включая подземную часть
+    const { mats, roofMat } = this._facadeMaterials(w, d, H, windows, tint);
 
     const group = new THREE.Group();
-    group.position.set(x, 0, z);
+    group.position.set(x, y0, z);
     group.rotation.y = yaw;
 
-    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), [matX, matX, roofMat, roofMat, matZ, matZ]);
-    body.position.y = h / 2;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(w, H, d), mats);
+    body.position.y = H / 2;
     group.add(body);
 
     if (h >= 4) {
       const slab = new THREE.Mesh(new THREE.BoxGeometry(w + 0.5, 0.35, d + 0.5), roofMat);
-      slab.position.y = h + 0.17;
+      slab.position.y = H + 0.17;
       group.add(slab);
       const vent = new THREE.Mesh(new THREE.BoxGeometry(w * 0.22, 1.3, d * 0.22), roofMat);
-      vent.position.set(w * 0.2, h + 0.35 + 0.65, -d * 0.15);
+      vent.position.set(w * 0.2, H + 0.35 + 0.65, -d * 0.15);
       group.add(vent);
     }
 
@@ -469,9 +762,10 @@ export class World {
     });
     this.scene.add(group);
 
-    // данные коллизии (локальные оси: ось X = (cos, −sin), ось Z = (sin, cos), как у rotation.y)
+    // данные коллизии (локальные оси: ось X = (cos, −sin), ось Z = (sin, cos), как у rotation.y);
+    // y0 и h — АБСОЛЮТНЫЕ высоты низа и верха
     this.obstacles.push({
-      kind: 'box', x, z, hw: w / 2, hd: d / 2, cos: Math.cos(yaw), sin: Math.sin(yaw), h: h + 0.35,
+      kind: 'box', x, z, hw: w / 2, hd: d / 2, cos: Math.cos(yaw), sin: Math.sin(yaw), y0, h: top + 0.35,
       surface: 'concrete',
     });
   }
@@ -479,21 +773,52 @@ export class World {
   _buildBuildings() {
     const tints = [0xffffff, 0xe9dcc6, 0xd5dde2, 0xeadfd0];
     BUILDINGS.forEach((b, i) => {
+      if (inExclusionZone(b)) return; // индекс i не сдвигается: оттенки остальных зданий прежние
       this._addBox(b, { windows: b.h >= 4, tint: tints[i % tints.length] });
     });
   }
 
+  /**
+   * Стены по краю карты. Это BoxGeometry, нарезанная вдоль стены по 2 м: каждая вершина верха стоит на
+   * getGroundHeight + высота стены, низ уходит под землю — стена повторяет рельеф без ступенек и щелей.
+   * Для коллизий — один длинный прямоугольник на сторону; wallHeight говорит raycast / камере, что верх этой
+   * стены не плоский, а «земля + wallHeight».
+   */
   _buildBoundary() {
     const len = MAP_HALF * 2 + 4;
     const t = 2;
     const edge = MAP_HALF + t / 2;
+    const WALL_H = 3;
+    const WALL_DEEP = 0.8; // м под землю
     const walls = [
       { x: 0, z: -edge, w: len, d: t },
       { x: 0, z: edge, w: len, d: t },
       { x: -edge, z: 0, w: t, d: len },
       { x: edge, z: 0, w: t, d: len },
     ];
-    for (const wall of walls) this._addBox({ ...wall, h: 3, yaw: 0 }, { windows: false, tint: 0xbdb9ad });
+    for (const { x, z, w, d } of walls) {
+      const alongX = w > d;
+      const segs = Math.round((alongX ? w : d) / 2);
+      const { mats } = this._facadeMaterials(w, d, WALL_H, false, 0xbdb9ad);
+      const geo = new THREE.BoxGeometry(w, 1, d, alongX ? segs : 1, 1, alongX ? 1 : segs);
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const gh = getGroundHeight(x + p.getX(i), z + p.getZ(i));
+        p.setY(i, p.getY(i) > 0 ? gh + WALL_H : gh - WALL_DEEP);
+      }
+      geo.computeVertexNormals();
+      geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(geo, mats);
+      mesh.position.set(x, 0, z);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.scene.add(mesh);
+
+      this.obstacles.push({
+        kind: 'box', x, z, hw: w / 2, hd: d / 2, cos: 1, sin: 0, y0: -1e5, h: 1e5, wallHeight: WALL_H + 0.35,
+        surface: 'concrete',
+      });
+    }
   }
 
   _buildRocks() {
@@ -502,6 +827,10 @@ export class World {
     );
     const rnd = mulberry32(21);
     ROCKS.forEach((rock, i) => {
+      // Поворот берём из генератора ДО пропуска: пропущенный камень тоже «тратит» своё число, поэтому у остальных
+      // камней форма (seed от i) и поворот остаются ровно такими же, как были.
+      const spin = rnd() * Math.PI * 2;
+      if (inExclusionZone(rock)) return;
       // Неровный камень: икосаэдр с детерминированным смещением вершин.
       // Совпадающие вершины должны сместиться одинаково — поэтому шум считаем от округлённых координат.
       const geo = new THREE.IcosahedronGeometry(1, 1);
@@ -518,16 +847,24 @@ export class World {
       geo.computeVertexNormals();
 
       const heightScale = 0.8;
+      // Посадка на рельеф: камень «стоит» на самой низкой точке земли под ним (8 точек по окружности + центр),
+      // поэтому на склоне нижняя сторона касается земли, а верхняя врезана в склон — камень не висит в воздухе.
+      let base = getGroundHeight(rock.x, rock.z);
+      for (let a = 0; a < 8; a++) {
+        const ang = (a * Math.PI) / 4;
+        base = Math.min(base, getGroundHeight(rock.x + Math.cos(ang) * rock.r * 0.8, rock.z + Math.sin(ang) * rock.r * 0.8));
+      }
       const m = new THREE.Mesh(geo, rockMats[i % rockMats.length]);
       m.scale.set(rock.r, rock.r * heightScale, rock.r);
-      m.position.set(rock.x, rock.r * heightScale * 0.35, rock.z);
-      m.rotation.y = rnd() * Math.PI * 2;
+      m.position.set(rock.x, base + rock.r * heightScale * 0.35, rock.z);
+      m.rotation.y = spin;
       m.castShadow = true;
       m.receiveShadow = true;
       this.scene.add(m);
 
       this.obstacles.push({
-        kind: 'circle', x: rock.x, z: rock.z, r: rock.r * 0.88, h: rock.r * heightScale * 1.1, surface: 'rock',
+        kind: 'circle', x: rock.x, z: rock.z, r: rock.r * 0.88, y0: base - 0.5, h: base + rock.r * heightScale * 1.1,
+        surface: 'rock',
       });
     });
   }
@@ -546,10 +883,11 @@ export class World {
     while (n < count && guard++ < count * 4) {
       const x = (rnd() * 2 - 1) * (MAP_HALF - 2);
       const z = (rnd() * 2 - 1) * (MAP_HALF - 2);
-      if (this.isPointBlocked(x, 0.3, z, 1.2)) continue;
+      const gy = getGroundHeight(x, z);
+      if (this.isObstacleAt(x, gy + 0.3, z, 1.2)) continue; // только препятствия: «земля» тут не причина пропускать
       const s = 0.6 + rnd() * 0.9;
       const sy = s * (0.8 + rnd() * 0.6);
-      dummy.position.set(x, 0.16 * sy, z);
+      dummy.position.set(x, gy + 0.16 * sy, z);
       dummy.rotation.set(0, rnd() * Math.PI, 0);
       dummy.scale.set(s, sy, s);
       dummy.updateMatrix();

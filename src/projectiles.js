@@ -14,18 +14,22 @@ import * as THREE from 'three';
 import { MAP_HALF } from './world.js';
 
 const SUBSTEP = 1 / 120; // шаг симуляции снаряда, с (на 260 м/с ≈ 2.2 м за шаг)
-const BOUNDS = 560; // дальше этого расстояния от центра карты снаряд просто исчезает (земля кончается)
+const BOUNDS = 560; // дальше этого расстояния от центра карты снаряд просто исчезает (равнина кончается)
 const TAIL_LENGTH = 14; // длина светящегося хвоста трассера, м
 
 // Предсказание точки попадания (для маркера орудия)
 const PREDICT_STEP = 1 / 30; // шаг, с
 const PREDICT_MAX_STEPS = 900; // потолок: 30 с полёта — больше, чем у любого выстрела
-const PREDICT_AREA = MAP_HALF + 4; // за стенами карты (они на ±101…102 м) препятствий уже нет
+const PREDICT_AREA = MAP_HALF + 4; // попадание дальше стен карты (они на ±101…102 м) считается «вне карты» (маркер без подсветки попадания)
 // Потолок для маркера: без него точка падения при взгляде вверх улетает на километры (замерено: 5285 м),
 // лежит у линии горизонта и маркер «падает» вниз экрана, а при переходе через границу прыгает.
 const PREDICT_MAX_DISTANCE = 350; // м: дальше этой дистанции от дула точку падения не показываем
 const PREDICT_MAX_TIME = 3.0; // с: и по времени полёта тоже
 const PREDICT_CLAMP_DISTANCE = 300; // м: куда ставим точку вместо «улетающей в бесконечность»
+
+// Сведение ствола с лучом прицела (computeGunAim)
+const CONVERGE_MAX_DISTANCE = PREDICT_CLAMP_DISTANCE; // м: дальность сведения по умолчанию (снайперский режим; от 3-го лица передаётся своя — см. camera.js)
+const CONVERGE_MIN_DISTANCE = 3; // м: ближе — расчёт вырождается (стена вплотную), остаётся обычное наведение
 
 export class ProjectileSystem {
   /**
@@ -147,22 +151,80 @@ export class ProjectileSystem {
   }
 
   /**
+   * Сведение ствола с лучом прицела (снайперский режим). Раньше ствол наводился ПАРАЛЛЕЛЬНО взгляду, и снаряд
+   * приходил ниже перекрестия по двум причинам: (1) падение под действием гравитации (≈ 7 мил на 100 м) и
+   * (2) параллакс — оптика стоит сбоку и выше оси ствола (на модели 0.36 м влево и 0.39 м вверх), поэтому
+   * ось ствола и луч взгляда не пересекаются. Здесь ствол наводится на ТОЧКУ под перекрестием:
+   *   1. точка = первое попадание луча взгляда в препятствие или рельеф, но не дальше CONVERGE_MAX_DISTANCE (300 м);
+   *      если луч уходит в небо — точка на 300 м вдоль луча;
+   *   2. от ДУЛА до этой точки решается баллистическая задача (тот же полёт, что у реального снаряда: постоянная
+   *      гравитация, начальная скорость weapon.muzzleVelocity), берётся настильная (нижняя) траектория;
+   *   3. азимут считается от дула, а не от оптики — это и снимает параллакс.
+   * Когда башня и ствол довернули, снаряд проходит через точку под шевроном, и маркер орудия (predictImpact) стоит в
+   * центре сетки. Пока доворачивают — маркер честно показывает остаток. Дальше 300 м снаряд, как и в реальности,
+   * проходит под линией визирования (сводка на 300 м).
+   *
+   * @param {{x:number,y:number,z:number}} origin — начало луча взгляда (оптика), @param dir — его единичное направление
+   * @param {{x:number,y:number,z:number}} muzzle — текущая точка дула, @param weapon — tankConfig.weapon
+   * @param {{yaw:number,pitch:number,distance:number,range:number}} out — куда записать мировые углы ствола (yaw — как heading
+   *        танка, pitch — вверх), дистанцию сведения вдоль луча и горизонтальную дальность от дула до точки (range — она
+   *        нужна маркеру орудия: predictImpact(…, aimRange))
+   * @param {number} [maxDistance] — дальность сведения: точка не дальше этого расстояния от начала луча (по умолчанию 300 м;
+   *        от 3-го лица ~175 м — см. camera.js getConvergenceDistance)
+   * @returns {boolean} true — решение есть, и его надо передать в tank.setAim; false — расчёт невозможен (точка вплотную,
+   *          вне досягаемости): вызывающий оставляет обычное наведение по взгляду
+   */
+  computeGunAim(origin, dir, muzzle, weapon, out, maxDistance = CONVERGE_MAX_DISTANCE) {
+    const hit = this.world.raycast(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, maxDistance);
+    const dist = hit ? hit.t : maxDistance;
+    if (dist < CONVERGE_MIN_DISTANCE) return false;
+
+    const dx = origin.x + dir.x * dist - muzzle.x;
+    const dy = origin.y + dir.y * dist - muzzle.y;
+    const dz = origin.z + dir.z * dist - muzzle.z;
+    const r = Math.hypot(dx, dz); // горизонтальная дистанция от дула до точки
+    if (r < 1) return false;
+    // Точка должна лежать ВПЕРЕДИ дула по взгляду. От 3-го лица камера стоит за танком, и цель, видимая ближе дула
+    // (стена за кормой, склон вплотную), иначе развернула бы башню назад — тогда остаётся обычное наведение по взгляду.
+    if (dx * dir.x + dy * dir.y + dz * dir.z < 2) return false;
+
+    // Угол возвышения θ для попадания в точку (r, dy) при скорости v и гравитации g (нижний корень):
+    //   tan θ = (v² − √(v⁴ − g·(g·r² + 2·dy·v²))) / (g·r)
+    const v2 = weapon.muzzleVelocity * weapon.muzzleVelocity;
+    const g = weapon.gravity;
+    const disc = v2 * v2 - g * (g * r * r + 2 * dy * v2);
+    if (disc < 0) return false; // точка вне досягаемости
+
+    out.pitch = Math.atan((v2 - Math.sqrt(disc)) / (g * r));
+    out.yaw = Math.atan2(-dx, -dz); // вперёд = −Z, курс растёт против часовой (как heading танка)
+    out.distance = dist;
+    out.range = r;
+    return true;
+  }
+
+  /**
    * Предсказывает точку, куда попадёт снаряд, выпущенный СЕЙЧАС из дула (pos, dir). Результат — в out,
-   * возвращается true, если это попадание во что-то реальное (препятствие или земля в пределах карты).
+   * возвращается true, если это попадание в пределах карты (препятствие или рельеф между стенами).
    * На этой функции построен маркер орудия, поэтому она обязана быть НЕПРЕРЫВНОЙ по углам ствола.
    *
-   *   1. Пока траектория над картой — шагаем и проверяем препятствия лучом (как настоящий снаряд).
-   *   2. За стенами карты препятствий нет, остаётся только земля: точка падения считается аналитически
-   *      (пересечение параболы с y = 0).
-   *   3. Если эта точка дальше PREDICT_MAX_DISTANCE (350 м) от дула ИЛИ общее время полёта больше
+   *   1. Шагаем по траектории тем же способом, что и настоящий снаряд, и на каждом шаге бросаем world.raycast:
+   *      он знает и препятствия, и РЕЛЬЕФ (getGroundHeight), поэтому холмы закрывают траекторию так же, как в игре.
+   *      Аналитического «падения на y = 0» больше нет — оно не знает про холмы.
+   *   2. Если точка падения дальше PREDICT_MAX_DISTANCE (350 м) от дула ИЛИ время полёта до неё больше
    *      PREDICT_MAX_TIME (3.0 с), то вместо неё ставим точку на PREDICT_CLAMP_DISTANCE (300 м) ОТ ДУЛА
-   *      вдоль НАПРАВЛЕНИЯ ПОЛЁТА в последней посчитанной точке траектории. Именно «вдоль направления
-   *      полёта», а не «дуло + направление ствола × 300»: иначе на границе клампа маркер подпрыгивает
-   *      (замерено: 3.4 px против 1.0 px на шаге подъёма взгляда 0.05°).
+   *      вдоль НАПРАВЛЕНИЯ ПОЛЁТА в последней посчитанной точке траектории, не дальше 300 м от дула. Именно «вдоль
+   *      направления полёта», а не «дуло + направление ствола × 300»: иначе на границе клампа маркер подпрыгивает
+   *      (замерено: 3.4 px против 1.0 px на шаге подъёма взгляда 0.05°). Точка клампа не уходит под землю.
    *
    * ignore — владелец, которого луч пропускает (танк стрелка), чтобы маркер не «врезался» в свою модель.
+   *
+   * aimRange (м, необязательно, 0 = выключено) — горизонтальная дальность от дула до точки прицеливания (computeGunAim → out.range).
+   * Тогда маркер показывает, ГДЕ СНАРЯД БУДЕТ НА ЭТОЙ ДАЛЬНОСТИ, — а не куда он упадёт потом. Это точка, где траектория пересекает
+   * линию визирования: когда ствол свёлся, она совпадает с центром перекрестия ТОЧНО, а не «чуть ниже» (иначе при взгляде в небо
+   * или на цель дальше дальности сведения маркер показывал бы место падения — на несколько пикселей под перекрестием). Если путь
+   * снаряда раньше перегородит рельеф или препятствие, маркер, как и прежде, стоит на реальной точке попадания.
    */
-  predictImpact(pos, dir, weapon, out, ignore = null) {
+  predictImpact(pos, dir, weapon, out, ignore = null, aimRange = 0) {
     const h = PREDICT_STEP;
     const g = weapon.gravity;
     let x = pos.x, y = pos.y, z = pos.z;
@@ -170,53 +232,59 @@ export class ProjectileSystem {
     let vy = dir.y * weapon.muzzleVelocity;
     let vz = dir.z * weapon.muzzleVelocity;
     let t = 0;
+    // Время, когда снаряд пройдёт aimRange по горизонтали (горизонтальная скорость постоянна): последний шаг закончится ровно там.
+    const vh = Math.hypot(vx, vz);
+    const tAim = aimRange > 0 && vh > 1e-6 ? aimRange / vh : Infinity;
+
+    // Последнее состояние траектории, ещё не дальше PREDICT_CLAMP_DISTANCE от дула: от него строится кламп.
+    let cx = x, cy = y, cz = z, cvx = vx, cvy = vy, cvz = vz;
 
     for (let i = 0; i < PREDICT_MAX_STEPS; i++) {
-      if (Math.abs(x) > PREDICT_AREA || Math.abs(z) > PREDICT_AREA) break; // дальше препятствий нет — только земля
       const ox = x, oy = y, oz = z;
-      x += vx * h;
-      y += vy * h - 0.5 * g * h * h;
-      z += vz * h;
-      vy -= g * h;
-      t += h;
+      const atAim = t + h >= tAim; // этот шаг доходит до дальности прицеливания
+      const step = atAim ? tAim - t : h; // …и заканчивается на ней ровно
+      if (step <= 0) { out.set(x, y, z); return false; }
+      x += vx * step;
+      y += vy * step - 0.5 * g * step * step;
+      z += vz * step;
+      vy -= g * step;
+      t += step;
       const dx = x - ox, dy = y - oy, dz = z - oz;
       const len = Math.hypot(dx, dy, dz);
       if (len > 1e-9) {
         const hit = this.world.raycast(ox, oy, oz, dx / len, dy / len, dz / len, len, ignore);
         if (hit) {
-          out.set(hit.x, hit.y, hit.z);
-          return true;
+          const tHit = t - step + step * (hit.t / len); // время до попадания
+          const dHit = Math.hypot(hit.x - pos.x, hit.y - pos.y, hit.z - pos.z); // ~дистанция от дула до точки падения
+          if (dHit <= PREDICT_MAX_DISTANCE && tHit <= PREDICT_MAX_TIME) {
+            out.set(hit.x, hit.y, hit.z);
+            return Math.abs(hit.x) <= PREDICT_AREA && Math.abs(hit.z) <= PREDICT_AREA;
+          }
+          break; // слишком далеко или слишком долго — показываем кламп
         }
       }
+      if (atAim) { out.set(x, y, z); return false; } // путь до дальности прицеливания свободен: маркер — на линии визирования
+      const dist = Math.hypot(x - pos.x, y - pos.y, z - pos.z);
+      if (dist <= PREDICT_CLAMP_DISTANCE) { cx = x; cy = y; cz = z; cvx = vx; cvy = vy; cvz = vz; }
+      if (t >= PREDICT_MAX_TIME || dist > PREDICT_MAX_DISTANCE) break; // дальше точку не показываем
     }
 
-    // Падение на землю: y + vy·tf − g·tf²/2 = 0  →  tf = (vy + √(vy² + 2·g·y)) / g
-    const y0 = Math.max(0, y);
-    const tf = (vy + Math.sqrt(vy * vy + 2 * g * y0)) / g;
-    const landX = x + vx * tf;
-    const landZ = z + vz * tf;
-    const landDist = Math.hypot(landX - pos.x, y0, landZ - pos.z); // ~дистанция от дула до точки падения
-
-    if (landDist <= PREDICT_MAX_DISTANCE && t + tf <= PREDICT_MAX_TIME) {
-      out.set(landX, 0, landZ);
-      return false;
-    }
-
-    // Кламп: идём вдоль направления полёта (vx, vy, vz) столько, чтобы итоговая дистанция от дула
-    // стала ровно PREDICT_CLAMP_DISTANCE. Решаем |a + u·s| = D относительно s (u — единичный вектор).
-    const dl = Math.hypot(vx, vy, vz) || 1;
-    const ux = vx / dl, uy = vy / dl, uz = vz / dl;
-    const ax = x - pos.x, ay = y - pos.y, az = z - pos.z;
+    // Кламп: идём вдоль направления полёта (cvx, cvy, cvz) от последней точки внутри 300 м столько, чтобы итоговая
+    // дистанция от дула стала ровно PREDICT_CLAMP_DISTANCE. Решаем |a + u·s| = D относительно s (u — единичный вектор).
+    const dl = Math.hypot(cvx, cvy, cvz) || 1;
+    const ux = cvx / dl, uy = cvy / dl, uz = cvz / dl;
+    const ax = cx - pos.x, ay = cy - pos.y, az = cz - pos.z;
     const D = PREDICT_CLAMP_DISTANCE;
     const bu = ax * ux + ay * uy + az * uz;
     const aa = ax * ax + ay * ay + az * az;
     const disc = bu * bu - (aa - D * D);
     if (disc <= 0) {
-      // Мы уже дальше D от дула (на практике недостижимо: выход за карту ≈ 105 м) — ставим точку на линии
-      out.set(pos.x + ax, pos.y + ay, pos.z + az);
+      out.set(pos.x + ax, pos.y + ay, pos.z + az); // на практике недостижимо — ставим точку траектории как есть
     } else {
       const s = -bu + Math.sqrt(disc);
-      out.set(x + ux * s, Math.max(0, y + uy * s), z + uz * s); // ниже земли не уходим
+      const px = cx + ux * s;
+      const pz = cz + uz * s;
+      out.set(px, Math.max(this.world.getGroundHeight(px, pz), cy + uy * s), pz); // ниже земли не уходим
     }
     return false;
   }

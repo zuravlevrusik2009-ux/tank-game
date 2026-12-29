@@ -13,6 +13,8 @@
 
 import { DEG, clamp, wrapAngle, approach, Slewer } from './mathUtils.js';
 
+const GRAVITY = 9.81; // м/с² — для составляющей силы тяжести вдоль склона (доля — config.terrain.slopeGravity)
+
 // Параметры устойчивости столкновений (не «характер» танка, а техническая настройка алгоритма).
 const COLLISION_STEP = 0.2; // м — максимум пути за один подшаг (меньше радиуса кругов корпуса)
 const MAX_SUBSTEPS = 60; // потолок числа подшагов за кадр
@@ -58,13 +60,27 @@ export class Tank {
     this.leftTrackSpeed = 0;
     this.rightTrackSpeed = 0;
     this.inContact = false;
-    this.prevSpeed = 0;
-    this.tilt = { pitch: 0, pitchVel: 0, roll: 0, rollVel: 0 }; // визуальная подвеска
+    // Визуальная подвеска. pitch качается ТОЛЬКО от отдачи выстрела (tryFire) — от газа и торможения корпус не клюёт;
+    // roll — крен наружу в повороте. Наклон по рельефу хранится отдельно (this.terrain).
+    this.tilt = { pitch: 0, pitchVel: 0, roll: 0, rollVel: 0 };
+
+    // ── посадка на рельеф (считается в updateTerrain по world.getGroundHeight) ──
+    // y — высота центра корпуса (низ гусениц); terrain.pitch/roll — наклон ШАССИ вместе с землёй
+    // (pitch > 0 — впереди подъём, roll > 0 — правый борт выше). Подвеска (tilt) добавляет поверх этого только крен в повороте и отдачу.
+    this.y = 0;
+    this.terrain = { pitch: 0, roll: 0 };
+    rig.root.rotation.order = 'YXZ'; // курс, затем тангаж, затем крен — так наклон считается в осях корпуса
 
     // ── орудие: перезарядка и откат (параметры — config.weapon) ──
     this.reloadLeft = 0; // с до готовности; 0 = заряжено (на старте орудие заряжено)
     this.recoilTime = Infinity; // с с момента последнего выстрела (Infinity = выстрелов ещё не было)
 
+    this.applyToRig(0);
+  }
+
+  /** Один раз при появлении: посадить танк на землю в точке спавна и сразу записать позу в модель. */
+  snapToGround(world) {
+    this.updateTerrain(world);
     this.applyToRig(0);
   }
 
@@ -157,6 +173,9 @@ export class Tank {
     // после каждого препятствия выталкиваем только из самого препятствия. Отскока нет.
     this.moveAndCollide(dt, world);
 
+    // Посадка на рельеф для новой позиции: высота и наклон шасси (до подвески и стабилизатора).
+    this.updateTerrain(world);
+
     // Подвеска считается ДО башни и ствола: стабилизатор берёт наклон корпуса этого же кадра.
     this.updateSuspension(dt);
 
@@ -171,17 +190,20 @@ export class Tank {
     this.rightTrackSpeed = this.speed + this.yawRate * half;
 
     this.applyToRig(dt);
-    this.prevSpeed = this.speed;
   }
 
   /**
-   * На сколько (рад) наклон корпуса поднимает ствол, направленный в сторону башни. Тангаж корпуса поднимает
-   * ствол, смотрящий вперёд (cos 0 = 1), и опускает смотрящий назад; крен — ствол, смотрящий вбок.
-   * Малые углы: Δ ≈ pitch·cos(a) − roll·sin(a), где a — азимут башни относительно корпуса (+ влево).
+   * На сколько (рад) наклон корпуса поднимает горизонтальный ствол, направленный в сторону башни. Тангаж корпуса
+   * поднимает ствол, смотрящий вперёд, и опускает смотрящий назад; крен — ствол, смотрящий вбок.
+   * Наклон корпуса = рельеф (terrain) + качание подвески (tilt). Точно: высота единичного вектора ствола
+   * после поворотов Rx(pitch)·Rz(roll):  sin Δ = cos(a)·sin(p) − sin(a)·sin(r)·cos(p),  a — азимут башни
+   * относительно корпуса (+ влево). При малых углах это pitch·cos(a) − roll·sin(a).
    */
   hullElevationAtTurret() {
     const a = wrapAngle(this.turret.value - this.heading);
-    return this.tilt.pitch * Math.cos(a) - this.tilt.roll * Math.sin(a);
+    const p = this.tilt.pitch + this.terrain.pitch;
+    const r = this.tilt.roll + this.terrain.roll;
+    return Math.asin(clamp(Math.cos(a) * Math.sin(p) - Math.sin(a) * Math.sin(r) * Math.cos(p), -1, 1));
   }
 
   // ───────────────────────────── корпус ─────────────────────────────
@@ -190,6 +212,11 @@ export class Tank {
     const c = this.config;
     const throttle = clamp(controls.throttle, -1, 1);
     const steer = clamp(controls.steer, -1, 1);
+
+    // --- Склон: составляющая силы тяжести вдоль корпуса. pitch > 0 — впереди подъём, и она тормозит езду вперёд;
+    // на спуске, наоборот, разгоняет. Применяем ДО тяги и трения: у стоящего танка на пологом склоне сила
+    // меньше трения качения (rollingResistance), поэтому он остаётся на месте и не сползает.
+    this.speed -= c.terrain.slopeGravity * GRAVITY * Math.sin(this.terrain.pitch) * dt;
 
     // --- Продольное движение: ускорение = сила / масса ---
     const dir = Math.sign(throttle);
@@ -292,7 +319,8 @@ export class Tank {
 
     // Подшаги: за один шаг танк проходит не больше COLLISION_STEP, поэтому глубоко в препятствие он
     // зайти не может (иначе на большой скорости или при скачке dt его выбросило бы «не с той стороны»).
-    const total = speedBefore * dt;
+    // Скорость — вдоль поверхности склона, а коллизии и координаты — в плоскости XZ: проекция = cos(наклона).
+    const total = speedBefore * dt * Math.cos(this.terrain.pitch);
     const steps = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(Math.abs(total) / COLLISION_STEP)));
     const stepLen = total / steps;
 
@@ -336,22 +364,52 @@ export class Tank {
     this.inContact = hit;
   }
 
+  // ───────────────────────────── посадка на рельеф ─────────────────────────────
+
+  /**
+   * Высота и наклон шасси по рельефу. Берём 5 опорных точек: центр, перед/зад (база terrain.wheelBase вдоль
+   * курса) и левый/правый борт (колея trackGauge). Плоскость через эти точки — это поверхность, на которой
+   * стоят гусеницы: тангаж = atan(перепад перед–зад / база), крен = atan(перепад борт–борт / колея) — то же,
+   * что нормаль земли под корпусом, но усреднённая по пятну контакта, поэтому мелкие неровности не дёргают корпус.
+   * Высоту берём так, чтобы все 5 точек были НЕ ниже плоскости (гусеницы не уходят в холм на гребне и не
+   * зависают на перегибе): y = max(центр, среднее перед/зад, среднее левый/правый) + lift.
+   */
+  updateTerrain(world) {
+    const T = this.config.terrain;
+    const gauge = this.config.trackGauge;
+    const fx = -Math.sin(this.heading);
+    const fz = -Math.cos(this.heading);
+    const rx = Math.cos(this.heading);
+    const rz = -Math.sin(this.heading);
+    const hl = T.wheelBase / 2;
+    const hw = gauge / 2;
+    const gF = world.getGroundHeight(this.x + fx * hl, this.z + fz * hl);
+    const gB = world.getGroundHeight(this.x - fx * hl, this.z - fz * hl);
+    const gR = world.getGroundHeight(this.x + rx * hw, this.z + rz * hw);
+    const gL = world.getGroundHeight(this.x - rx * hw, this.z - rz * hw);
+    const gC = world.getGroundHeight(this.x, this.z);
+    this.terrain.pitch = Math.atan2(gF - gB, T.wheelBase);
+    this.terrain.roll = Math.atan2(gR - gL, gauge);
+    this.y = Math.max(gC, (gF + gB) / 2, (gL + gR) / 2) + T.lift;
+  }
+
   // ───────────────────────────── подвеска (визуальная) ─────────────────────────────
-  // Наклон применяется только к rig.body (корпус + башня). Гусеницы в body не входят и стоят на земле.
-  // Точка наклона — origin body, он лежит на уровне низа гусениц. Пружина сама возвращает угол к нулю,
-  // когда ускорение пропадает (цель наклона становится 0).
+  // Наклон применяется только к rig.body (корпус + башня). Гусеницы в body не входят и стоят на земле
+  // (наклоняются вместе с рельефом — см. applyToRig). Подвеска качает корпус ПОВЕРХ наклона земли, но только в двух случаях:
+  //   • крен наружу в повороте (центростремительное ускорение);
+  //   • краткий толчок отдачи при выстреле (tryFire кладёт импульс в tilt.pitchVel / tilt.rollVel).
+  // От ГАЗА И ТОРМОЖЕНИЯ корпус не наклоняется вообще: цель продольного угла всегда 0, а ускорение (производная скорости)
+  // в подвеску не подаётся. Пружина по тангажу остаётся только как демпфер отдачи — без выстрела tilt.pitch === 0 строго.
 
   updateSuspension(dt) {
     const s = this.config.suspension;
     const maxA = s.maxTiltAngle * DEG;
     const t = this.tilt;
 
-    // Продольное ускорение (резкое торможение об стену тоже даёт «клевок»).
-    const accel = clamp((this.speed - this.prevSpeed) / dt, -10, 10);
     // Центростремительное ускорение при повороте.
     const lat = clamp(this.speed * this.yawRate, -8, 8);
 
-    const targetPitch = clamp(accel * s.pitchPerAccel, -maxA, maxA); // разгон — нос вверх, торможение — вниз
+    const targetPitch = 0; // никакого «приседания» от разгона и «клевка» от торможения
     const targetRoll = clamp(-lat * s.rollPerLatAccel, -maxA, maxA); // в повороте кренится наружу
 
     t.pitchVel += (s.stiffness * (targetPitch - t.pitch) - s.damping * t.pitchVel) * dt;
@@ -368,8 +426,9 @@ export class Tank {
 
   applyToRig(dt) {
     const rig = this.rig;
-    rig.root.position.set(this.x, 0, this.z);
-    rig.root.rotation.y = this.heading;
+    // root = шасси: стоит на рельефе (высота y) и наклонено по нему (курс → тангаж → крен, порядок 'YXZ').
+    rig.root.position.set(this.x, this.y, this.z);
+    rig.root.rotation.set(this.terrain.pitch, this.heading, this.terrain.roll, 'YXZ');
     rig.body.rotation.x = this.tilt.pitch; // + = нос вверх
     rig.body.rotation.z = this.tilt.roll;
     rig.turret.rotation.y = wrapAngle(this.turret.value - this.heading); // относительно корпуса
