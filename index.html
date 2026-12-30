@@ -341,12 +341,17 @@
       #captureBar.ally { --cl-color: #8fc95a; }
       #captureBar.enemy { --cl-color: #d2503c; }
       #captureBar.contested { --cl-color: var(--hud-amber); }
+      /* Фиксированная ширина: плашка не «дышит» при смене текста (0 %, 45 %, ЗАХВАЧЕНА, БЛОКИРОВКА).
+         Меняется только ширина заливки #captureFill (в процентах), сама плашка — монолит 260 px. */
       #captureStatus {
         position: relative;
         box-sizing: border-box;
+        flex: 0 0 auto;
+        width: 260px;
         height: 24px;
         display: flex;
         align-items: center;
+        justify-content: center;
         padding: 0 11px;
         overflow: hidden;
         border-radius: 2px;
@@ -354,6 +359,7 @@
         font: 700 12px/16px var(--stencil);
         letter-spacing: 0.14em;
         white-space: nowrap;
+        text-align: center;
         color: #dfe7cd;
         transition: color 0.25s, background-color 0.25s;
       }
@@ -459,7 +465,7 @@
           <span id="barEnemyValue" class="mh-num">0</span>
         </div>
       </div>
-      <!-- Индикатор захвата: две угловые скобы стягиваются к центру вокруг статуса точки -->
+      <!-- Индикатор захвата: одна монолитная плашка фиксированной ширины, прогресс — внутренняя заливка -->
       <div id="captureBar">
         <div id="captureStatus"><div id="captureFill"></div><span id="captureText">ТОЧКА A · 0%</span></div>
       </div>

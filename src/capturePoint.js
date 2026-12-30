@@ -44,32 +44,46 @@ export const CAPTURE_POINT_CONFIG = {
   embed: 0.5, // м — на сколько основание заглублено в грунт (чтобы не висело на уклоне)
   baseSize: [1.6, 1.0, 1.6], // м — бетонный блок (ширина, высота, глубина)
   poleRadius: 0.12,
-  poleTop: 13.9, // м над грунтом — верх стойки
-  pulleyRadius: 0.34, // м — диск шкива; на 55 м это ~7 px, поэтому силуэт «мачта со шкивом» читается
-  bracketLength: 0.65, // м — вынос кронштейна от стойки: между стойкой и диском виден просвет
-  pulleyY: 13.93, // м над грунтом — центр шкива: низ диска (13.59) выше верхнего края флага (13.5); верх ≈ 14.27 м
+  poleTop: 13.9, // м над грунтом — верх стойки (чистая вершина, без шкива и кронштейна)
 
   // флаг
   flagSize: [2.2, 1.4], // м
   flagMinY: 1.8, // м — локальная Y центра флага при |value| = 0
-  flagMaxY: 12.8, // м — при |value| = 1 (верхний край флага = 13.5 м, ниже шкива)
+  flagMaxY: 12.8, // м — при |value| = 1 (верхний край полотна = 13.5 м, ниже вершины стойки)
+  flagSegments: [14, 6], // сегменты полотна по длине и высоте — по ним гуляет волна ткани
+  flagWaveAmp: 0.2, // м — амплитуда волны у свободного края (у древка ноль)
+  flagWaveLength: 3.2, // рад — набегание волны вдоль полотна
+  flagWaveSpeed: 2.4, // рад/с — скорость бега волны
+  flagSwayAmp: 0.05, // м — вертикальное покачивание свободного края
+  flagSwaySpeed: 1.1, // рад/с — скорость покачивания
+  flagSwayLength: 1.6, // рад — набегание покачивания вдоль полотна
+  flagWaveYSkew: 0.6, // рад/м — сдвиг фазы волны по высоте полотна (ткань колышется не строем)
+  flagTimeWrap: 1000, // с — до какого значения растёт время анимации (чтобы число не пухло в долгой сессии)
 
   // граница зоны: тонкое круговое кольцо, лежащее на рельефе
   ringWidth: 0.45, // м — ширина пояса линии (ось — ровно на радиусе зоны)
+  ringOpacityNeutral: 0.85, // прозрачность линии, пока точку не взяли
+  ringOpacityLocked: 1, // прозрачность линии у взятой точки (ярче)
   ringSegments: 128, // сегментов по кругу (периметр 157 м → шаг ≈ 1.2 м)
   ringLift: 0.04, // м — приподнято над грунтом, чтобы не мерцать с ним (Z-fighting)
-  ringDashCount: 18, // сегментов пунктира при полном захвате
-  ringSpinSpeed: 0.3, // об/с — скорость бегущего пунктира (размеренно, без спешки)
+  ringGlowWidth: 0.07, // доля круга — ширина бегущей подсветки (≈25°); край мягкий, но это одна дуга, не черточки
+  ringGlowBoost: 0.9, // сила подсветки: насколько дуга светлее основной линии
+  ringGlowSpeed: 0.18, // об/с — скорость бегущей дуги у взятой точки
+  ringSharpness: 7, // 1/с — сглаживание цвета/непрозрачности линии при смене состояния
+  ringGlowSharpness: 6, // 1/с — сглаживание появления/исчезновения подсветки
 
   // волна захвата: светящийся пояс, расходящийся от мачты до границы зоны
   waveRadius: 25, // м — предел расхождения (совпадает с radius: волна доходит до линии зоны)
-  waveBand: 5.5, // м — ширина светящегося пояса
+  waveBand: 3.0, // м — ширина кольца-импульса (резкие кромки, без градиента)
+  waveFadeStart: 0.85, // доля пути, с которой начинается затухание: гаснет только у края зоны
   waveSegments: 96, // сегментов по кругу (положение каждого пересчитывается каждый кадр — держим умеренным)
   wavePeriodActive: 2.0, // с — проход волны, пока точку активно берут
   wavePeriodHold: 4.6, // с — медленный дежурный импульс, когда точка уже чья-то
-  waveOpacityActive: 0.88, // яркость волны при активном захвате
-  waveOpacityHold: 0.34, // яркость дежурного импульса
-  waveLift: 0.12, // м — пояс приподнят над грунтом (не мерцает с рельефом и бордюром)
+  waveOpacityActive: 0.8, // прозрачность кольца при активном захвате
+  waveOpacityHold: 0.55, // прозрачность кольца при споре (перевеса нет → импульсы реже и тише)
+  waveLift: 0.12, // м — кольцо приподнято над грунтом (не мерцает с рельефом)
+  waveLevelSharpness: 7, // 1/с — плавное появление и гашение кольца
+  waveColorSharpness: 8, // 1/с — переход цвета кольца при смене стороны
 
   colors: {
     concrete: 0x2a2c2b, // тёмный графит
@@ -108,8 +122,9 @@ export class CapturePoint {
     // ── отображение (производное от value; логике не нужно) ──
     this.shownValue = 0; // сглаженный value: по нему двигается и красится флаг
     this.flagHeight = 0; // |shownValue|, 0..1
-    this.ringPhase = 0; // фаза бегущего пунктира кольца (0…1), крутится только у взятой точки
-    this.ringDash = 0; // 0 — сплошная белая линия, 1 — пунктир владельца (плавный переход)
+    this.ringGlowPhase = 0; // фаза бегущей подсветки (0…1), крутится только у взятой точки
+    this.ringGlow = 0; // сила подсветки 0…1 — плавно включается и гаснет при смене состояния
+    this.flagTime = 0; // время анимации ткани флага, с
     this.waveOn = false; // волны идут только во время захвата/спора и гаснут у взятой точки
     this.waveTime = 0; // фаза волны захвата, с (растёт, только пока waveOn)
     this.waveLevel = 0; // сглаженная яркость волны 0..1 (плавно разгорается и гаснет)
@@ -212,6 +227,7 @@ export class CapturePoint {
     this._applyVisual();
     this._updateWave(dt);
     this._updateBoundary(dt);
+    this._updateFlag(dt);
   }
 
   /** Записывает shownValue в высоту и цвет флага: высота = |value|, цвет — lerp красный ↔ серо-оливковый ↔ зелёный. */
@@ -226,126 +242,94 @@ export class CapturePoint {
   // ───────────────────────────── визуал: волна захвата ─────────────────────────────
 
   /**
-   * Светящийся пояс-волна: плоское кольцо по рельефу, расходится от мачты к границе зоны (0 → waveRadius).
-   * Геометрия — три концентрических «ребра» на каждый угловой сегмент (внешнее, среднее, внутреннее): альфа
-   * задаётся пер-вершинным атрибутом (0 → 1 → 0), поэтому у пояса мягкие края, а к краю волны он гаснет.
-   * Позиции пересчитываются каждый кадр (пояс едет), высота берётся из getGroundHeight — пояс лежит на рельефе.
+   * Кольцо-импульс: плоское кольцо постоянной прозрачности с РЕЗКИМИ кромками (никаких градиентов слева-справа
+   * по ширине пояса, никакого аддитивного свечения — обычное смешивание). Лежит на рельефе: высота каждой вершины
+   * = getGroundHeight + waveLift. Радиус и цвет обновляются каждый кадр в _updateWave.
    */
   _buildWave() {
     const c = this.config;
     const n = c.waveSegments;
-    const R = 4; // 4 ребра на сегмент: хвост → гребень → передний фронт
-    const verts = (n + 1) * R;
-    const pos = new Float32Array(verts * 3);
-    const alpha = new Float32Array(verts);
-    // профиль пояса от внешнего края к внутреннему: 0 → 0.35 → 1 → 0 (мягкий хвост и гаснущий фронт)
-    const profile = [0, 0.35, 1, 0];
+    const pos = new Float32Array((n + 1) * 2 * 3); // два ребра на сегмент: внутреннее и внешнее
     const index = [];
-    for (let i = 0; i <= n; i++) {
-      for (let k = 0; k < R; k++) alpha[i * R + k] = profile[k];
-    }
     for (let i = 0; i < n; i++) {
-      const a = i * R;
-      const b = (i + 1) * R;
-      for (let k = 0; k < R - 1; k++) index.push(a + k, b + k, a + k + 1, a + k + 1, b + k, b + k + 1);
+      const a = i * 2;
+      const b = (i + 1) * 2;
+      index.push(a, b, a + 1, a + 1, b, b + 1);
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('aAlpha', new THREE.BufferAttribute(alpha, 1));
     geo.setIndex(index);
 
-    // Аддитивное свечение: не перекрывает сцену, не пишет в глубину, работает и на траве, и на бетоне.
-    this._waveMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uColor: { value: new THREE.Color(c.colors.waveAlly) },
-        uOpacity: { value: 0 },
-      },
-      vertexShader: `
-        attribute float aAlpha;
-        varying float vAlpha;
-        void main() {
-          vAlpha = aAlpha;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uColor;
-        uniform float uOpacity;
-        varying float vAlpha;
-        void main() {
-          float a = vAlpha * uOpacity;
-          if (a <= 0.002) discard;
-          gl_FragColor = vec4(uColor, a);
-        }
-      `,
+    this._waveMat = new THREE.MeshBasicMaterial({
+      color: c.colors.waveAlly,
       transparent: true,
+      opacity: 0,
       depthWrite: false,
-      depthTest: true,
       side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
+      toneMapped: false, // цвет ровно тот, что в конфиге — без «неонового» пересвета рендерера
     });
 
     this.wave = new THREE.Mesh(geo, this._waveMat);
     this.wave.name = 'CaptureWave';
-    this.wave.frustumCulled = false; // пояс меняет радиус каждый кадр — рамку не считаем
+    this.wave.frustumCulled = false; // радиус меняется каждый кадр — рамку не считаем
     this.wave.renderOrder = 2;
     this.wave.castShadow = false;
     this.wave.receiveShadow = false;
     this.group.add(this.wave);
 
-    this._waveRing = { pos, alpha };
+    this._waveRing = { pos };
     this._colWaveAlly = new THREE.Color(c.colors.waveAlly);
     this._colWaveEnemy = new THREE.Color(c.colors.waveEnemy);
     this._colWaveContested = new THREE.Color(c.colors.waveContested);
   }
 
   /**
-   * Кадр волны. Активный захват (|delta| > 0) — быстрый яркий проход цвета захватывающей стороны;
-   * спор — янтарный; удержание без изменений — медленный дешёвый импульс, чтобы точку было видно издалека.
+   * Кадр кольца-импульса. Кольцо идёт от мачты к границе зоны (0 → waveRadius), прозрачность постоянная
+   * и падает только на последних (1 − waveFadeStart) пути. Волны живут ТОЛЬКО пока точку берут или оспаривают:
+   * у взятой точки (|value| = 1) импульсы полностью останавливаются, вместо них работает подсветка на границе.
    */
   _updateWave(dt) {
     const c = this.config;
-    // Волны идут ТОЛЬКО пока точку берут или оспаривают. Взятая точка (|value| = 1) — волны полностью стоят,
-    // вместо них работает вращающееся кольцо-радар (см. _updateBoundary).
     const locked = this.owner !== 'neutral';
     const capturing = Math.abs(this.delta) > 1e-4 || this.contested;
     const on = !locked && capturing;
     if (on !== this.waveOn) {
       this.waveOn = on;
-      if (on) this.waveTime = 0; // возобновили захват — волна снова стартует от мачты
+      if (on) this.waveTime = 0; // возобновили захват — импульс снова стартует от мачты
     }
-    const period = capturing ? c.wavePeriodActive : c.wavePeriodHold;
-    // фаза: 0 — пояс у мачты, 1 — у границы зоны. Пока волна погашена, время стоит (никакого «доигрывания»).
+
+    // Периоды из конфига: активный перевес — частый импульс, спор без перевеса — редкий.
+    const active = Math.abs(this.delta) > 1e-4;
+    const period = active ? c.wavePeriodActive : c.wavePeriodHold;
     if (on) this.waveTime = (this.waveTime + dt) % period;
     const t = this.waveTime / period;
 
-    // цвет: спорим — янтарь, иначе сторона того, кто двигает value
+    // Цвет — строго по стороне: спор янтарный, иначе тот, кто двигает value.
     const side = this.contested ? 0 : this.delta > 1e-4 ? 1 : this.delta < -1e-4 ? -1 : Math.sign(this.value);
     const target = side === 0 ? this._colWaveContested : side > 0 ? this._colWaveAlly : this._colWaveEnemy;
-    this._waveMat.uniforms.uColor.value.lerp(target, Math.min(1, dt * 8));
+    this._waveMat.color.lerp(target, Math.min(1, dt * c.waveColorSharpness));
 
-    // яркость: разгорается при захвате и гаснет в ноль у взятой/нейтральной точки
-    this.waveLevel = damp(this.waveLevel, on ? c.waveOpacityActive : 0, 7, dt);
-    const fade = Math.sin(Math.PI * Math.min(1, t)) ** 0.7; // гаснет у мачты и у края зоны
-    this._waveMat.uniforms.uOpacity.value = this.waveLevel * fade;
+    // Прозрачность: постоянная на всём пути, гашение — только в хвосте (последние 15 %).
+    const fade = t <= c.waveFadeStart ? 1 : 1 - (t - c.waveFadeStart) / (1 - c.waveFadeStart);
+    this.waveLevel = damp(this.waveLevel, on ? (active ? c.waveOpacityActive : c.waveOpacityHold) : 0, c.waveLevelSharpness, dt);
+    this._waveMat.opacity = this.waveLevel * fade;
     this.wave.visible = this.waveLevel > 0.01;
 
-    // позиции: три ребра вокруг мачты, высота — по рельефу
+    // Геометрия: два ребра (внутреннее/внешнее) по кругу, высота — по рельефу.
     const n = c.waveSegments;
-    const band = c.waveBand;
     const rOut = c.waveRadius * t;
-    const rad = [rOut, Math.max(0, rOut - band * 0.3), Math.max(0, rOut - band * 0.75), Math.max(0, rOut - band)];
+    const rIn = Math.max(0, rOut - c.waveBand);
     const { pos } = this._waveRing;
     const lift = c.waveLift;
     for (let i = 0; i <= n; i++) {
       const ang = (i / n) * Math.PI * 2;
       const cos = Math.cos(ang);
       const sin = Math.sin(ang);
-      for (let k = 0; k < 4; k++) {
-        const r = rad[k];
+      for (let k = 0; k < 2; k++) {
+        const r = k === 0 ? rIn : rOut;
         const x = cos * r;
         const z = sin * r;
-        const o = (i * 4 + k) * 3;
+        const o = (i * 2 + k) * 3;
         pos[o] = x;
         pos[o + 1] = this.world.getGroundHeight(this.x + x, this.z + z) - this.baseY + lift;
         pos[o + 2] = z;
@@ -391,30 +375,57 @@ export class CapturePoint {
     stopHigh.position.y = c.flagMaxY + flagH / 2 + 0.1;
     mast.add(stopLow, stopHigh);
 
-    // Вершина: оголовок, кронштейн в сторону флага и шкив (диск, ось горизонтальная — вдоль Z)
+    // Вершина: только чистый оголовок стойки — шкива и кронштейна нет.
     const cap = new THREE.Mesh(new THREE.CylinderGeometry(c.poleRadius * 1.5, c.poleRadius * 1.5, 0.14, 12), m.metal);
     cap.name = 'PoleCap';
     cap.position.y = c.poleTop;
-    const armLen = c.bracketLength;
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(armLen, 0.08, 0.08), m.metal);
-    arm.name = 'PulleyBracket';
-    arm.position.set(armLen / 2, c.pulleyY, 0);
-    const pulley = new THREE.Mesh(new THREE.CylinderGeometry(c.pulleyRadius, c.pulleyRadius, 0.1, 20).rotateX(Math.PI / 2), m.metal);
-    pulley.name = 'Pulley';
-    pulley.position.set(armLen, c.pulleyY, 0);
-    mast.add(cap, arm, pulley);
+    mast.add(cap);
 
-    // Флаг: левый край у стойки. Группа флага — то, что едет по Y; сам прямоугольник сдвинут так, чтобы начало
-    // группы лежало на оси стойки в центре высоты полотна.
+    // Флаг: полотно с сеткой (flagSegments) — по ней гуляет волна ткани. Начало координат меша — ЛЕВЫЙ край полотна,
+    // поэтому древко всегда остаётся на месте, как бы полотно ни полоскалось.
     this.flagGroup = new THREE.Group();
     this.flagGroup.name = 'FlagGroup';
     const [fw, fh] = c.flagSize;
-    const flag = new THREE.Mesh(new THREE.PlaneGeometry(fw, fh), m.flag);
+    const [sx, sy] = c.flagSegments;
+    const flagGeo = new THREE.PlaneGeometry(fw, fh, sx, sy);
+    flagGeo.translate(fw / 2, 0, 0); // x = 0 — древко, x = fw — свободный край
+    const flag = new THREE.Mesh(flagGeo, m.flag);
     flag.name = 'Flag';
-    flag.position.x = c.poleRadius + 0.02 + fw / 2; // левый край — вплотную к стойке (зазор 2 см)
+    flag.position.x = c.poleRadius + 0.02; // левый край — вплотную к стойке (зазор 2 см)
     this.flagGroup.add(flag);
     mast.add(this.flagGroup);
     this.flag = flag;
+
+    // Базовые (неискажённые) координаты полотна и буфер для анимации ткани.
+    this._flagBase = Float32Array.from(flagGeo.attributes.position.array);
+    this._flagGeo = flagGeo;
+    this._flagPos = flagGeo.attributes.position;
+  }
+
+  /**
+   * Волна ткани: смещение по Z (вбок от плоскости полотна) + лёгкое покачивание по Y. Амплитуда растёт от древка
+   * (x = 0, ноль) к свободному краю, фаза бежит вдоль полотна — поэтому флаг полощется, а не дёргается целиком.
+   */
+  _updateFlag(dt) {
+    const c = this.config;
+    if (!this._flagPos) return;
+    this.flagTime = (this.flagTime + dt) % c.flagTimeWrap;
+    const [fw] = c.flagSize;
+    const t = this.flagTime;
+    const base = this._flagBase;
+    const pos = this._flagPos;
+    const arr = pos.array;
+    for (let i = 0; i < arr.length; i += 3) {
+      const x = base[i];
+      const y = base[i + 1];
+      const k = x / fw; // 0 у древка, 1 у свободного края
+      const wave = Math.sin(t * c.flagWaveSpeed - k * c.flagWaveLength + y * c.flagWaveYSkew);
+      arr[i] = x;
+      arr[i + 1] = y + c.flagSwayAmp * k * Math.sin(t * c.flagSwaySpeed - k * c.flagSwayLength);
+      arr[i + 2] = c.flagWaveAmp * k * wave;
+    }
+    pos.needsUpdate = true;
+    this._flagGeo.computeVertexNormals(); // без пересчёта нормалей полотно выглядело бы плоским при косом свете
   }
 
   // ───────────────────────────── визуал: круговая граница зоны ─────────────────────────────
@@ -422,8 +433,8 @@ export class CapturePoint {
   /**
    * Круговая граница зоны: плоский пояс шириной ringWidth, ось — ровно на радиусе radius.
    * Вершины ЛЕЖАТ НА РЕЛЬЕФЕ (getGroundHeight + ringLift), поэтому линия повторяет холмы и не мерцает с грунтом.
-   * Каждой вершине пишется угловое положение (aAngle) — по нему шейдер рисует бегущий пунктир без вращения меша
-   * (поворот геометрии сломал бы привязку к рельефу).
+   * Каждой вершине пишется угловое положение (aAngle) — по нему шейдер рисует бегущую дугу-подсветку без вращения
+   * меша (поворот геометрии сломал бы привязку к рельефу). Сама линия всегда сплошная: черточек нет.
    */
   _buildBoundary() {
     const c = this.config;
@@ -465,10 +476,10 @@ export class CapturePoint {
     this._ringMat = new THREE.ShaderMaterial({
       uniforms: {
         uColor: { value: new THREE.Color(c.colors.ringNeutral) },
-        uOpacity: { value: 0.85 },
-        uPhase: { value: 0 }, // смещение пунктира (бегущая волна сегментов)
-        uDash: { value: 0 }, // 0 — сплошная линия, 1 — пунктир владельца
-        uDashCount: { value: c.ringDashCount },
+        uOpacity: { value: c.ringOpacityNeutral },
+        uGlowAngle: { value: 0 }, // положение бегущей дуги по кругу, 0…1
+        uGlowWidth: { value: c.ringGlowWidth }, // ширина дуги (доля круга)
+        uGlowBoost: { value: 0 }, // сила дуги: 0 — линии нет (идёт захват), ringGlowBoost — точка взята
       },
       vertexShader: `
         attribute float aAngle;
@@ -481,16 +492,18 @@ export class CapturePoint {
       fragmentShader: `
         uniform vec3 uColor;
         uniform float uOpacity;
-        uniform float uPhase;
-        uniform float uDash;
-        uniform float uDashCount;
+        uniform float uGlowAngle;
+        uniform float uGlowWidth;
+        uniform float uGlowBoost;
         varying float vAngle;
         void main() {
-          float s = fract(vAngle / 6.2831853 * uDashCount - uPhase);
-          float dash = smoothstep(0.0, 0.04, s) * smoothstep(0.58, 0.50, s); // сегмент с мягкими краями
-          float a = uOpacity * mix(1.0, dash, uDash);
+          // расстояние по кругу до бегущей дуги (0 — в дуге, 0.5 — напротив)
+          float d = abs(fract(vAngle / 6.2831853 - uGlowAngle + 0.5) - 0.5);
+          float arc = 1.0 - smoothstep(0.0, uGlowWidth, d);   // мягкий край дуги, линия при этом сплошная
+          vec3 col = mix(uColor, vec3(1.0), arc * uGlowBoost); // дуга светлеет к белому
+          float a = min(1.0, uOpacity + arc * uGlowBoost * 0.35);
           if (a <= 0.004) discard;
-          gl_FragColor = vec4(uColor, a);
+          gl_FragColor = vec4(col, a);
         }
       `,
       transparent: true,
@@ -512,23 +525,21 @@ export class CapturePoint {
   }
 
   /**
-   * Кадр границы. Взятая точка (|value| = 1): линия красится в цвет владельца и превращается в бегущий пунктир —
-   * ровный «радар», показывающий, что зона удерживается. Пока идёт захват или спор — линия белая и неподвижная.
+   * Кадр границы. Линия ВСЕГДА сплошная. Взятая точка (|value| = 1): цвет владельца, полная непрозрачность и одна
+   * яркая дуга, ровно бегущая по кругу. Пока идёт захват или спор — линия белая, полупрозрачная, без подсветки.
    */
   _updateBoundary(dt) {
     if (!this.boundary) return;
     const c = this.config;
     const locked = this.owner !== 'neutral';
     const target = locked ? (this.owner === 'ally' ? this._colRingAlly : this._colRingEnemy) : this._colRingNeutral;
-    const k = Math.min(1, dt * 7);
-    this._ringMat.uniforms.uColor.value.lerp(target, k);
-    this.ringDash = damp(this.ringDash, locked ? 1 : 0, 6, dt);
-    this._ringMat.uniforms.uDash.value = this.ringDash;
-    this._ringMat.uniforms.uOpacity.value = locked ? 0.95 : 0.85;
+    this._ringMat.uniforms.uColor.value.lerp(target, Math.min(1, dt * c.ringSharpness));
+    this._ringMat.uniforms.uOpacity.value = damp(this._ringMat.uniforms.uOpacity.value, locked ? c.ringOpacityLocked : c.ringOpacityNeutral, c.ringSharpness, dt);
+    this.ringGlow = damp(this.ringGlow, locked ? 1 : 0, c.ringGlowSharpness, dt);
+    this._ringMat.uniforms.uGlowBoost.value = c.ringGlowBoost * this.ringGlow;
     if (locked) {
-      this.ringPhase = (this.ringPhase + dt * c.ringSpinSpeed) % 1;
-      this._ringMat.uniforms.uPhase.value = this.ringPhase;
+      this.ringGlowPhase = (this.ringGlowPhase + dt * c.ringGlowSpeed) % 1;
+      this._ringMat.uniforms.uGlowAngle.value = this.ringGlowPhase;
     }
-    // пока пунктира нет, фаза не важна; но при возврате в пунктир продолжаем с того же места — без рывка
   }
 }
