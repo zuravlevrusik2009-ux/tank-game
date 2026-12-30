@@ -160,6 +160,11 @@ function tick(dt) {
   if (input.consumeSniperToggle()) cam.toggleSniper();
   const { dx, dy } = input.consumeMouseDelta();
   cam.rotate(dx, dy);
+  // Камера обновляется ДО наведения: getViewRay ниже берёт позу и FOV ЭТОГО кадра, а не прошлого. Раньше здесь стояла
+  // команда по взгляду, а cam.update шёл в конце кадра — в переходе в прицел поза отставала на кадр (это метры пути
+  // за 0.15 с), и ствол с маркером дёргались. cam.update зависит только от позиции танка, мыши и флага прицела —
+  // от наведения ствола не зависит, поэтому порядок чистый. Танк и выстрел остаются ПОСЛЕ наведения (ниже).
+  cam.update(dt, tank.x, tank.z, world);
   tank.setAim(cam.yaw, cam.pitch);
   // Сведение ствола с лучом взгляда (в обоих видах): ствол наводится не параллельно взгляду, а на точку под перекрестием
   // (баллистика + параллакс), поэтому маркер орудия стоит у перекрестия, а не падает под него. Точка — первое попадание луча
@@ -199,7 +204,6 @@ function tick(dt) {
     cam.addShake(tankConfig.weapon.cameraShake);
   }
 
-  cam.update(dt, tank.x, tank.z, world);
   projectiles.update(dt);
   effects.update(dt, cam.camera, renderer);
   world.update(tank.x, tank.z, cam.camera.position);

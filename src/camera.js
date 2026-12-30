@@ -105,6 +105,7 @@ export class ThirdPersonCamera {
     this.fov = config.fov; // текущий (анимируемый) вертикальный FOV, °
     this.sniper = false; // желаемое состояние: true — прицел включён
     this.sniperBlend = 0; // 0…1 — насколько пройден переход (линейно по времени)
+    this.sniperEase = 0; // smoothstep(sniperBlend) — ОДНО вычисление на позу, FOV и дальность сведения (см. update)
     this.sightNode = null; // Object3D точки прицела наводчика (узел модели)
     this._third = new THREE.Vector3(); // позиция камеры в обычном виде
     this._sight = new THREE.Vector3(); // позиция прицела в мире
@@ -183,9 +184,14 @@ export class ThirdPersonCamera {
     this.pitch = clamp(this.pitch - dyPixels * k, c.minPitch, c.maxPitch);
   }
 
-  /** Дальность сведения ствола с лучом взгляда для текущего вида (снайперский / от 3-го лица), м. */
+  /**
+   * Дальность сведения ствола с лучом взгляда, м — непрерывная функция ПРОЙДЕННОГО перехода, а не флага sniper.
+   * Берётся тот же easedBlend (smoothstep от sniperBlend), которым update() крутит позицию камеры и FOV: пока камера
+   * едет в прицел, дальность едет вместе с ней, поэтому команда возвышения ствола не скачет одним кадром.
+   */
   getConvergenceDistance() {
-    return this.sniper ? this.config.convergenceSniper : this.config.convergenceThirdPerson;
+    const c = this.config;
+    return c.convergenceThirdPerson + (c.convergenceSniper - c.convergenceThirdPerson) * this.sniperEase;
   }
 
   /**
@@ -272,6 +278,7 @@ export class ThirdPersonCamera {
     this.sniperBlend = approach(this.sniperBlend, this.sniper ? 1 : 0, step);
     const b = this.sniperBlend;
     const e = b * b * (3 - 2 * b);
+    this.sniperEase = e; // единственное вычисление easing: его же берёт getConvergenceDistance()
 
     const cam = this.camera;
     cam.position.copy(this._third);
