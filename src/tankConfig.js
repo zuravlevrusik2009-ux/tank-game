@@ -22,12 +22,14 @@ export const TANK_CONFIGS = {
     maxReverseSpeed: 8,          // м/с (≈ 29 км/ч)
 
     // --- Поворот корпуса ---
-    // Скорость поворота увеличена на ~26 % (было 38 °/с). Ускорение и затухание — только на ~10 %,
-    // поэтому танк отзывчивее, но разгон и остановка поворота остаются плавными (вес не теряется).
+    // Разгон/гашение считаются в °/с² и подобраны под требования по отклику и довороту:
+    //   0→90 % скорости поворота  0.9·48/240 ≈ 0.18 с   (было 0.47 с)
+    //   гашение до <10 %          0.9·48/420 ≈ 0.10 с   (было 0.32 с)
+    //   доворот после отпускания  48²/(2·420) ≈ 2.7°    (было 7.7°)
     hullTurnSpeed: 48,           // °/с — максимальная скорость поворота на месте (на ходу уменьшается, см. ниже)
-    hullTurnAcceleration: 94,    // °/с² — как быстро набирается скорость поворота
-    hullTurnDamping: 143,        // °/с² — как быстро поворот гасится, когда A/D отпущены
-    turnSpeedLossAtMaxSpeed: 0.45, // на максимальной скорости поворот медленнее на 45 %
+    hullTurnAcceleration: 240,   // °/с² — как быстро набирается скорость поворота
+    hullTurnDamping: 420,        // °/с² — как быстро поворот гасится, когда A/D отпущены
+    turnSpeedLossAtMaxSpeed: 0.24, // на максимальной скорости поворот медленнее на 24 % → 36.5 °/с (радиус 34.6 м)
 
     // --- Башня и ствол (независимо от корпуса) ---
     turretTurnSpeed: 34,         // °/с
@@ -100,10 +102,11 @@ export const TANK_CONFIGS = {
     maxForwardSpeed: 28,
     maxReverseSpeed: 11,
 
+    // Разгон/гашение: 0→90 % за 0.9·73/400 ≈ 0.16 с, гашение ≈ 0.07 с, доворот 73²/(2·960) ≈ 2.8°.
     hullTurnSpeed: 73,           // было 58 (+26 %)
-    hullTurnAcceleration: 176,
-    hullTurnDamping: 220,
-    turnSpeedLossAtMaxSpeed: 0.35,
+    hullTurnAcceleration: 400,
+    hullTurnDamping: 960,
+    turnSpeedLossAtMaxSpeed: 0.2, // 28 м/с → 58.4 °/с (радиус 27.5 м)
 
     turretTurnSpeed: 55,
     turretTurnAcceleration: 160,
@@ -162,10 +165,11 @@ export const TANK_CONFIGS = {
     maxForwardSpeed: 15,
     maxReverseSpeed: 6,
 
+    // Разгон/гашение: 0→90 % за 0.9·30/120 ≈ 0.23 с, гашение ≈ 0.16 с, доворот 30²/(2·170) ≈ 2.6°.
     hullTurnSpeed: 30,           // было 24 (+25 %)
-    hullTurnAcceleration: 50,
-    hullTurnDamping: 83,
-    turnSpeedLossAtMaxSpeed: 0.5,
+    hullTurnAcceleration: 120,
+    hullTurnDamping: 170,
+    turnSpeedLossAtMaxSpeed: 0.3, // 15 м/с → 21.0 °/с (радиус 40.9 м): тяжёлый поворачивает плавнее всех
 
     turretTurnSpeed: 20,
     turretTurnAcceleration: 40,

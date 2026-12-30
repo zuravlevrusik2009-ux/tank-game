@@ -246,10 +246,18 @@ export class Tank {
     this.speed = clamp(this.speed, -c.maxReverseSpeed, c.maxForwardSpeed);
 
     // --- Поворот корпуса: целевая угловая скорость + инерция (угловое ускорение) ---
+    // Защёлка направления (turnBlockDir, ставится в blockRotationIntoObstacles): упёршись в стену,
+    // танк не разгоняет поворот в неё заново каждый кадр — иначе получаются «тараны»
+    // (разгон → блок → сброс в 0 → снова разгон), и корпус мелко дёргается у стены.
+    if (this.turnBlockDir === undefined) this.turnBlockDir = 0;
+    if (steer === 0 || steer * this.turnBlockDir < 0) this.turnBlockDir = 0; // отпустили клавишу / нажали противоположную
+    const latched = steer * this.turnBlockDir > 0;
     const speedRatio = clamp(Math.abs(this.speed) / c.maxForwardSpeed, 0, 1);
     const turnScale = 1 - c.turnSpeedLossAtMaxSpeed * speedRatio; // на скорости поворачивается хуже
-    const targetRate = steer * c.hullTurnSpeed * DEG * turnScale;
-    const rateAccel = (steer !== 0 ? c.hullTurnAcceleration : c.hullTurnDamping) * DEG;
+    const targetRate = latched ? 0 : steer * c.hullTurnSpeed * DEG * turnScale;
+    // Упёршись в стену, остаток угловой скорости гасим затуханием, а не ускорением: ускорением он бы
+    // снова «дожимал» в препятствие.
+    const rateAccel = (steer !== 0 && !latched ? c.hullTurnAcceleration : c.hullTurnDamping) * DEG;
     this.yawRate = approach(this.yawRate, targetRate, rateAccel * dt);
     this.heading = wrapAngle(this.heading + this.yawRate * dt);
   }
@@ -276,14 +284,31 @@ export class Tank {
   }
 
   /**
-   * Если поворот за этот кадр загнал бы корпус глубже в препятствие — отменяем поворот и гасим
-   * угловую скорость. Повороту ОТ препятствия ничто не мешает.
+   * Если поворот за этот кадр загнал бы корпус глубже в препятствие — отменяем поворот, гасим
+   * угловую скорость и ЗАЩЁЛКИВАЕМ это направление до отпускания клавиши или нажатия противоположной
+   * (пока игрок держит клавишу в стену, повторных «таранов» нет). Повороту ОТ препятствия ничто не мешает.
    */
   blockRotationIntoObstacles(prevHeading, world) {
-    if (this.heading === prevHeading) return;
+    if (this.turnBlockDir === undefined) this.turnBlockDir = 0;
+
+    if (this.heading === prevHeading) {
+      // В этом кадре поворота нет. Если направление защёлкнуто, но место в эту сторону уже появилось
+      // (танк отъехал от стены), защёлку снимаем — иначе удерживаемая клавиша не работала бы на свободе.
+      // Пробник — шаг на полной скорости разворота за один кадр 60 Гц: защёлка держится, пока в стену
+      // не влезает даже такой шаг, и снимается, как только влезает.
+      if (this.turnBlockDir !== 0) {
+        const probe = wrapAngle(this.heading + this.turnBlockDir * this.config.hullTurnSpeed * DEG / 60);
+        if (this.penetration(world, probe) <= this.penetration(world, this.heading) + COLLISION_TOLERANCE) {
+          this.turnBlockDir = 0;
+        }
+      }
+      return;
+    }
+
     const before = this.penetration(world, prevHeading);
     const after = this.penetration(world, this.heading);
     if (after > before + COLLISION_TOLERANCE) {
+      this.turnBlockDir = Math.sign(this.heading - prevHeading);
       this.heading = prevHeading;
       this.yawRate = 0;
     }
