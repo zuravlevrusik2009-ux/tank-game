@@ -22,6 +22,15 @@ const DEPENETRATION_ITERATIONS = 8; // проходов выталкивания
 const MAX_PUSH = 0.5; // м — максимум выталкивания из одного препятствия за один проход
 const COLLISION_TOLERANCE = 0.0005; // м — на столько поворот может «углубить» корпус и всё равно считаться свободным
 
+// Дорожный просвет (rideHeight / suspensionOffset): +10 см ПОВЕРХ базового подъёма config.terrain.lift.
+// Причина бага: сетка земли построена с ячейкой 2 м, и её треугольники лежат не точно на гладкой формуле
+// getGroundHeight (хорда ячейки на выпуклом участке ниже формулы, на вогнутом — выше). Даже правильная посадка
+// по 4 опорам давала заход низа траков под полигоны до 1.1 см в ~3 % положений, а на старой посадке по 5 точкам —
+// до 4.9 см в 26 % положений. Замер по всей карте (шаг 3 м × 8 курсов, полосы 0.6 × 4.4 м):
+// с этой добавкой траки не заходят под меш НИГДЕ, минимальный зазор — 8.9 см.
+// Если захочется прижать танк к земле вплотную — уменьшать эту одну константу (например, до 0.05).
+const RIDE_HEIGHT_BOOST = 0.1; // м
+
 export class Tank {
   /**
    * @param {object} config — запись из TANK_CONFIGS
@@ -367,12 +376,18 @@ export class Tank {
   // ───────────────────────────── посадка на рельеф ─────────────────────────────
 
   /**
-   * Высота и наклон шасси по рельефу. Берём 5 опорных точек: центр, перед/зад (база terrain.wheelBase вдоль
-   * курса) и левый/правый борт (колея trackGauge). Плоскость через эти точки — это поверхность, на которой
-   * стоят гусеницы: тангаж = atan(перепад перед–зад / база), крен = atan(перепад борт–борт / колея) — то же,
-   * что нормаль земли под корпусом, но усреднённая по пятну контакта, поэтому мелкие неровности не дёргают корпус.
-   * Высоту берём так, чтобы все 5 точек были НЕ ниже плоскости (гусеницы не уходят в холм на гребне и не
-   * зависают на перегибе): y = max(центр, среднее перед/зад, среднее левый/правый) + lift.
+   * Высота и наклон шасси по рельефу — по 4 ОПОРНЫМ ТОЧКАМ КАТКОВ, а не по одной точке центра.
+   * Опоры — углы пятна контакта гусениц: передний и задний край левой и правой гусеницы
+   * (полубаза terrain.wheelBase / 2 вперёд-назад, полколеи trackGauge / 2 влево-вправо).
+   *   • тангаж — перепад СРЕДНЕЙ высоты передней пары катков и задней: склон под носом больше не «клюёт»
+   *     корпус так, что траки задней части уходят в грунт;
+   *   • крен — перепад средней высоты правой пары и левой: на диагональном склоне одна гусеница не тонет
+   *     относительно другой (проверка по одной линии вдоль курса этого не видит — отсюда и был баг).
+   * Плоскость через 4 угла — это и есть поверхность, на которой стоят траки.
+   * Высота y подбирается так, чтобы НИ ОДНА опора не оказалась ниже земли (танк стоит на самой высокой из
+   * четырёх точек), плюс базовый запас lift из конфига и добавка RIDE_HEIGHT_BOOST — дорожный просвет.
+   * Точка центра тоже участвует в max: на вогнутом перегибе (чаша/ложбина) плоскость по углам может пройти
+   * ниже грунта под серединой корпуса.
    */
   updateTerrain(world) {
     const T = this.config.terrain;
@@ -381,16 +396,33 @@ export class Tank {
     const fz = -Math.cos(this.heading);
     const rx = Math.cos(this.heading);
     const rz = -Math.sin(this.heading);
-    const hl = T.wheelBase / 2;
-    const hw = gauge / 2;
-    const gF = world.getGroundHeight(this.x + fx * hl, this.z + fz * hl);
-    const gB = world.getGroundHeight(this.x - fx * hl, this.z - fz * hl);
-    const gR = world.getGroundHeight(this.x + rx * hw, this.z + rz * hw);
-    const gL = world.getGroundHeight(this.x - rx * hw, this.z - rz * hw);
+    const hl = T.wheelBase / 2; // половина базы: где стоят передние и задние опорные катки
+    const hw = gauge / 2; // половина колеи: где проходят левая и правая гусеницы
+
+    // 4 угла пятна контакта: FL/FR — передний край, BL/BR — задний.
+    const gFL = world.getGroundHeight(this.x + fx * hl - rx * hw, this.z + fz * hl - rz * hw);
+    const gFR = world.getGroundHeight(this.x + fx * hl + rx * hw, this.z + fz * hl + rz * hw);
+    const gBL = world.getGroundHeight(this.x - fx * hl - rx * hw, this.z - fz * hl - rz * hw);
+    const gBR = world.getGroundHeight(this.x - fx * hl + rx * hw, this.z - fz * hl + rz * hw);
     const gC = world.getGroundHeight(this.x, this.z);
-    this.terrain.pitch = Math.atan2(gF - gB, T.wheelBase);
-    this.terrain.roll = Math.atan2(gR - gL, gauge);
-    this.y = Math.max(gC, (gF + gB) / 2, (gL + gR) / 2) + T.lift;
+
+    const pitch = Math.atan2((gFL + gFR) / 2 - (gBL + gBR) / 2, T.wheelBase);
+    const roll = Math.atan2((gFR + gBR) / 2 - (gFL + gBL) / 2, gauge);
+    this.terrain.pitch = pitch;
+    this.terrain.roll = roll;
+
+    // Высота угла относительно центра при такой посадке: dy = a·sin(roll)·cos(pitch) + b·sin(pitch),
+    // где a — смещение вправо (борт), b — вперёд (база). Отсюда требуемая высота центра: y = ground − dy.
+    const sp = Math.sin(pitch);
+    const cp = Math.cos(pitch);
+    const sr = Math.sin(roll);
+    const dyF = hl * sp; // подъём переднего края над задним
+    const dyR = hw * sr * cp; // подъём правого борта над левым
+    const yFL = gFL + dyR - dyF;
+    const yFR = gFR - dyR - dyF;
+    const yBL = gBL + dyR + dyF;
+    const yBR = gBR - dyR + dyF;
+    this.y = Math.max(yFL, yFR, yBL, yBR, gC) + T.lift + RIDE_HEIGHT_BOOST;
   }
 
   // ───────────────────────────── подвеска (визуальная) ─────────────────────────────

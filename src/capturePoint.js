@@ -13,10 +13,11 @@
 //   Отсюда сразу: 1v1 → delta = 0, заморозка; 2v1 → ход в пользу большинства со скоростью ×1; 2v0 → ×2.
 //   contested = в зоне обе стороны и delta === 0 (для HUD).
 //
-// ЗОНА — квадрат 50 × 50 м с центром в точке: |x − cx| ≤ halfSize && |z − cz| ≤ halfSize. Границу обозначает ЦЕЛЬНЫЙ бордюр
-//   по всему периметру (200 м): низкий (0.2 м) пояс шириной 1 м с жёлто-чёрной армейской штриховкой, центр пояса — на линии границы.
-//   Бордюр — одна сетка, которая ЛЕЖИТ НА РЕЛЬЕФЕ: верх = getGroundHeight + curbHeight в каждой вершине (шаг 1 м), стенки уходят
-//   под землю (на склоне нет щелей); в углах стыки по биссектрисе (без зазоров). Колец RingGeometry и столбиков нет.
+// ЗОНА — КРУГ радиусом 25 м с центром в точке: hypot(x − cx, z − cz) ≤ radius. Заезд с любой стороны регистрируется
+//   ровно на радиусе — углов и «мёртвых зон» у квадрата больше нет.
+//   Границу обозначает ТОНКАЯ КРУГОВАЯ ЛИНИЯ по рельефу: пояс 0.45 м, вершины = getGroundHeight + 0.04 м (без Z-fighting),
+//   128 сегментов. Цвет/анимация линии зависят от состояния: белая статичная (нейтраль, идёт захват) или цвет владельца
+//   с бегущим пунктиром (точка взята полностью).
 //
 // Флаг: высота = |value| (ход flagMinY…flagMaxY по стойке), цвет полотна — плавный lerp по value:
 //   −1 → приглушённый красный, 0 → серо-оливковый, +1 → приглушённый зелёный. Движение сглаживается (shownValue).
@@ -32,7 +33,7 @@ export const CAPTURE_POINT_CONFIG = {
   z: 0,
 
   // ── логика ──
-  halfSize: 25, // м — полуразмер квадрата зоны (50 × 50 м)
+  radius: 25, // м — радиус круговой зоны захвата
   captureTime: 8, // с — полный ход 0 → ±1 при перевесе в 1 юнита
   maxAdvantage: 2, // перевес считается не больше чем на 2 юнита (clamp(ally − enemy, −2, +2))
 
@@ -53,12 +54,22 @@ export const CAPTURE_POINT_CONFIG = {
   flagMinY: 1.8, // м — локальная Y центра флага при |value| = 0
   flagMaxY: 12.8, // м — при |value| = 1 (верхний край флага = 13.5 м, ниже шкива)
 
-  // бордюр по периметру зоны (цельный контур, лежит на рельефе)
-  curbWidth: 1.0, // м — ширина пояса (его ось — на линии границы зоны: ±0.5 м)
-  curbHeight: 0.2, // м — верх лежит на 20 см над грунтом
-  curbSink: 0.15, // м — стенки уходят под грунт на столько (чтобы на склоне не было щели)
-  curbStep: 1, // м — шаг сетки вдоль стороны (по нему верх повторяет рельеф); 2·halfSize/curbStep — целое число
-  hatchPeriod: 1.25, // м — период штриховки вдоль бордюра (периметр 200 м = 160 периодов, поэтому на замыкании шва нет)
+  // граница зоны: тонкое круговое кольцо, лежащее на рельефе
+  ringWidth: 0.45, // м — ширина пояса линии (ось — ровно на радиусе зоны)
+  ringSegments: 128, // сегментов по кругу (периметр 157 м → шаг ≈ 1.2 м)
+  ringLift: 0.04, // м — приподнято над грунтом, чтобы не мерцать с ним (Z-fighting)
+  ringDashCount: 18, // сегментов пунктира при полном захвате
+  ringSpinSpeed: 0.3, // об/с — скорость бегущего пунктира (размеренно, без спешки)
+
+  // волна захвата: светящийся пояс, расходящийся от мачты до границы зоны
+  waveRadius: 25, // м — предел расхождения (совпадает с radius: волна доходит до линии зоны)
+  waveBand: 5.5, // м — ширина светящегося пояса
+  waveSegments: 96, // сегментов по кругу (положение каждого пересчитывается каждый кадр — держим умеренным)
+  wavePeriodActive: 2.0, // с — проход волны, пока точку активно берут
+  wavePeriodHold: 4.6, // с — медленный дежурный импульс, когда точка уже чья-то
+  waveOpacityActive: 0.88, // яркость волны при активном захвате
+  waveOpacityHold: 0.34, // яркость дежурного импульса
+  waveLift: 0.12, // м — пояс приподнят над грунтом (не мерцает с рельефом и бордюром)
 
   colors: {
     concrete: 0x2a2c2b, // тёмный графит
@@ -66,40 +77,14 @@ export const CAPTURE_POINT_CONFIG = {
     flagEnemy: 0x8a4038, // приглушённый красный   (value = −1)
     flagNeutral: 0x6b6f5e, // серо-оливковый       (value = 0)
     flagAlly: 0x5a7a4a, // приглушённый зелёный    (value = +1)
-    hatchYellow: 0xc9a227, // приглушённый армейский жёлтый (янтарь)
-    hatchBlack: 0x15170f, // чёрный графит
+    ringNeutral: 0xf4f6ef, // мягкий белый — нейтраль и процесс захвата
+    ringAlly: 0x8fc95a, // круг захвачен союзниками
+    ringEnemy: 0xd2503c, // круг захвачен противником
+    waveAlly: 0x8fc95a, // волна своих — хаки-зелёный (как полоса в HUD)
+    waveEnemy: 0xd2503c, // волна противника — приглушённый красный
+    waveContested: 0xe0b34a, // спор — янтарный
   },
 };
-
-/**
- * Текстура армейской штриховки: диагональные полосы 45° (жёлтая / чёрная, ширина полосы по горизонтали — половина периода).
- * Квадрат 64 × 64 px бесшовно повторяется по обеим осям (полоса определяется остатком (x + y) mod 64 — период совпадает с размером).
- * Текстура покрывает hatchPeriod × hatchPeriod метров: UV считаются в метрах / hatchPeriod, поэтому штриховка не растягивается.
- */
-function makeHatchTexture(yellow, black) {
-  const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null; // 2d-контекст недоступен (лимит канвасов в браузере) — вызывающий возьмёт однотонный материал
-  ctx.fillStyle = `#${new THREE.Color(black).getHexString()}`;
-  ctx.fillRect(0, 0, size, size);
-  ctx.fillStyle = `#${new THREE.Color(yellow).getHexString()}`;
-  for (const k of [-size, 0, size]) { // полоса c ∈ [k, k + size/2): точки (x, y) с x + y = c
-    ctx.beginPath();
-    ctx.moveTo(k, 0);
-    ctx.lineTo(k + size / 2, 0);
-    ctx.lineTo(k + size / 2 - size, size);
-    ctx.lineTo(k - size, size);
-    ctx.closePath();
-    ctx.fill();
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  return tex;
-}
 
 export class CapturePoint {
   /**
@@ -118,11 +103,16 @@ export class CapturePoint {
     this.enemyCount = 0;
     this.delta = 0; // текущая скорость value, 1/с (со знаком)
     this.contested = false; // в зоне обе стороны, и перевеса нет
-    this.halfSize = c.halfSize;
+    this.radius = c.radius;
 
     // ── отображение (производное от value; логике не нужно) ──
     this.shownValue = 0; // сглаженный value: по нему двигается и красится флаг
     this.flagHeight = 0; // |shownValue|, 0..1
+    this.ringPhase = 0; // фаза бегущего пунктира кольца (0…1), крутится только у взятой точки
+    this.ringDash = 0; // 0 — сплошная белая линия, 1 — пунктир владельца (плавный переход)
+    this.waveOn = false; // волны идут только во время захвата/спора и гаснут у взятой точки
+    this.waveTime = 0; // фаза волны захвата, с (растёт, только пока waveOn)
+    this.waveLevel = 0; // сглаженная яркость волны 0..1 (плавно разгорается и гаснет)
 
     this.x = c.x;
     this.z = c.z;
@@ -138,16 +128,14 @@ export class CapturePoint {
       concrete: new THREE.MeshStandardMaterial({ color: c.colors.concrete, roughness: 0.9, metalness: 0 }),
       metal: new THREE.MeshStandardMaterial({ color: c.colors.metal, roughness: 0.5, metalness: 0.6 }),
       flag: new THREE.MeshStandardMaterial({ color: c.colors.flagNeutral, roughness: 0.95, metalness: 0, side: THREE.DoubleSide }),
-      curb: new THREE.MeshStandardMaterial({
-        map: makeHatchTexture(c.colors.hatchYellow, c.colors.hatchBlack) || null, roughness: 0.85, metalness: 0, side: THREE.DoubleSide,
-      }),
     };
     this._colEnemy = new THREE.Color(c.colors.flagEnemy);
     this._colNeutral = new THREE.Color(c.colors.flagNeutral);
     this._colAlly = new THREE.Color(c.colors.flagAlly);
 
     this._buildMast();
-    this._buildCurb();
+    this._buildBoundary();
+    this._buildWave();
 
     this.group.traverse((o) => {
       if (o.isMesh) {
@@ -155,7 +143,7 @@ export class CapturePoint {
         o.receiveShadow = true;
       }
     });
-    if (this.curb) this.curb.castShadow = false; // низкий бордюр тень не отбрасывает (а принимает: на нём видны тени танков и мачты)
+    if (this.boundary) this.boundary.castShadow = false; // плоская линия зоны тень не отбрасывает и не принимает
     scene.add(this.group);
 
     this._applyVisual(); // флаг сразу внизу и серо-оливковый (value = 0)
@@ -170,9 +158,9 @@ export class CapturePoint {
     return 'neutral';
   }
 
-  /** Внутри ли зоны (квадрат): |x − cx| ≤ halfSize && |z − cz| ≤ halfSize. */
+  /** Внутри ли зоны: расстояние до центра не больше радиуса — круг 25 м, заезд с любой стороны даёт одно и то же. */
   contains(x, z) {
-    return Math.abs(x - this.x) <= this.halfSize && Math.abs(z - this.z) <= this.halfSize;
+    return Math.hypot(x - this.x, z - this.z) <= this.radius;
   }
 
   /** Задать value (зажимается в [−1, +1]). snap = true — флаг и цвет перескакивают сразу, без плавного хода. */
@@ -222,6 +210,8 @@ export class CapturePoint {
     this.shownValue = damp(this.shownValue, this.value, c.flagSharpness, dt);
     if (Math.abs(this.value - this.shownValue) < 1e-4) this.shownValue = this.value;
     this._applyVisual();
+    this._updateWave(dt);
+    this._updateBoundary(dt);
   }
 
   /** Записывает shownValue в высоту и цвет флага: высота = |value|, цвет — lerp красный ↔ серо-оливковый ↔ зелёный. */
@@ -231,6 +221,138 @@ export class CapturePoint {
     this.flagHeight = Math.abs(sv);
     this.flagGroup.position.y = c.flagMinY + (c.flagMaxY - c.flagMinY) * this.flagHeight;
     this._mats.flag.color.copy(this._colNeutral).lerp(sv >= 0 ? this._colAlly : this._colEnemy, this.flagHeight);
+  }
+
+  // ───────────────────────────── визуал: волна захвата ─────────────────────────────
+
+  /**
+   * Светящийся пояс-волна: плоское кольцо по рельефу, расходится от мачты к границе зоны (0 → waveRadius).
+   * Геометрия — три концентрических «ребра» на каждый угловой сегмент (внешнее, среднее, внутреннее): альфа
+   * задаётся пер-вершинным атрибутом (0 → 1 → 0), поэтому у пояса мягкие края, а к краю волны он гаснет.
+   * Позиции пересчитываются каждый кадр (пояс едет), высота берётся из getGroundHeight — пояс лежит на рельефе.
+   */
+  _buildWave() {
+    const c = this.config;
+    const n = c.waveSegments;
+    const R = 4; // 4 ребра на сегмент: хвост → гребень → передний фронт
+    const verts = (n + 1) * R;
+    const pos = new Float32Array(verts * 3);
+    const alpha = new Float32Array(verts);
+    // профиль пояса от внешнего края к внутреннему: 0 → 0.35 → 1 → 0 (мягкий хвост и гаснущий фронт)
+    const profile = [0, 0.35, 1, 0];
+    const index = [];
+    for (let i = 0; i <= n; i++) {
+      for (let k = 0; k < R; k++) alpha[i * R + k] = profile[k];
+    }
+    for (let i = 0; i < n; i++) {
+      const a = i * R;
+      const b = (i + 1) * R;
+      for (let k = 0; k < R - 1; k++) index.push(a + k, b + k, a + k + 1, a + k + 1, b + k, b + k + 1);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('aAlpha', new THREE.BufferAttribute(alpha, 1));
+    geo.setIndex(index);
+
+    // Аддитивное свечение: не перекрывает сцену, не пишет в глубину, работает и на траве, и на бетоне.
+    this._waveMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(c.colors.waveAlly) },
+        uOpacity: { value: 0 },
+      },
+      vertexShader: `
+        attribute float aAlpha;
+        varying float vAlpha;
+        void main() {
+          vAlpha = aAlpha;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying float vAlpha;
+        void main() {
+          float a = vAlpha * uOpacity;
+          if (a <= 0.002) discard;
+          gl_FragColor = vec4(uColor, a);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+
+    this.wave = new THREE.Mesh(geo, this._waveMat);
+    this.wave.name = 'CaptureWave';
+    this.wave.frustumCulled = false; // пояс меняет радиус каждый кадр — рамку не считаем
+    this.wave.renderOrder = 2;
+    this.wave.castShadow = false;
+    this.wave.receiveShadow = false;
+    this.group.add(this.wave);
+
+    this._waveRing = { pos, alpha };
+    this._colWaveAlly = new THREE.Color(c.colors.waveAlly);
+    this._colWaveEnemy = new THREE.Color(c.colors.waveEnemy);
+    this._colWaveContested = new THREE.Color(c.colors.waveContested);
+  }
+
+  /**
+   * Кадр волны. Активный захват (|delta| > 0) — быстрый яркий проход цвета захватывающей стороны;
+   * спор — янтарный; удержание без изменений — медленный дешёвый импульс, чтобы точку было видно издалека.
+   */
+  _updateWave(dt) {
+    const c = this.config;
+    // Волны идут ТОЛЬКО пока точку берут или оспаривают. Взятая точка (|value| = 1) — волны полностью стоят,
+    // вместо них работает вращающееся кольцо-радар (см. _updateBoundary).
+    const locked = this.owner !== 'neutral';
+    const capturing = Math.abs(this.delta) > 1e-4 || this.contested;
+    const on = !locked && capturing;
+    if (on !== this.waveOn) {
+      this.waveOn = on;
+      if (on) this.waveTime = 0; // возобновили захват — волна снова стартует от мачты
+    }
+    const period = capturing ? c.wavePeriodActive : c.wavePeriodHold;
+    // фаза: 0 — пояс у мачты, 1 — у границы зоны. Пока волна погашена, время стоит (никакого «доигрывания»).
+    if (on) this.waveTime = (this.waveTime + dt) % period;
+    const t = this.waveTime / period;
+
+    // цвет: спорим — янтарь, иначе сторона того, кто двигает value
+    const side = this.contested ? 0 : this.delta > 1e-4 ? 1 : this.delta < -1e-4 ? -1 : Math.sign(this.value);
+    const target = side === 0 ? this._colWaveContested : side > 0 ? this._colWaveAlly : this._colWaveEnemy;
+    this._waveMat.uniforms.uColor.value.lerp(target, Math.min(1, dt * 8));
+
+    // яркость: разгорается при захвате и гаснет в ноль у взятой/нейтральной точки
+    this.waveLevel = damp(this.waveLevel, on ? c.waveOpacityActive : 0, 7, dt);
+    const fade = Math.sin(Math.PI * Math.min(1, t)) ** 0.7; // гаснет у мачты и у края зоны
+    this._waveMat.uniforms.uOpacity.value = this.waveLevel * fade;
+    this.wave.visible = this.waveLevel > 0.01;
+
+    // позиции: три ребра вокруг мачты, высота — по рельефу
+    const n = c.waveSegments;
+    const band = c.waveBand;
+    const rOut = c.waveRadius * t;
+    const rad = [rOut, Math.max(0, rOut - band * 0.3), Math.max(0, rOut - band * 0.75), Math.max(0, rOut - band)];
+    const { pos } = this._waveRing;
+    const lift = c.waveLift;
+    for (let i = 0; i <= n; i++) {
+      const ang = (i / n) * Math.PI * 2;
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      for (let k = 0; k < 4; k++) {
+        const r = rad[k];
+        const x = cos * r;
+        const z = sin * r;
+        const o = (i * 4 + k) * 3;
+        pos[o] = x;
+        pos[o + 1] = this.world.getGroundHeight(this.x + x, this.z + z) - this.baseY + lift;
+        pos[o + 2] = z;
+      }
+    }
+    this.wave.geometry.attributes.position.needsUpdate = true;
+    this.wave.geometry.computeBoundingSphere();
   }
 
   // ───────────────────────────── визуал: мачта ─────────────────────────────
@@ -295,79 +417,118 @@ export class CapturePoint {
     this.flag = flag;
   }
 
-  // ───────────────────────────── визуал: бордюр по периметру зоны ─────────────────────────────
+  // ───────────────────────────── визуал: круговая граница зоны ─────────────────────────────
 
   /**
-   * Цельный бордюр по периметру квадрата: одна сетка на 4 стороны. Сечение пояса в каждой точке периметра — 4 вершины:
-   * наружный и внутренний верх (грунт + curbHeight) и их основания под землёй (грунт − curbSink); отсюда три грани: верх и две
-   * боковые. Кольца вершин — это центровая линия квадрата, масштабированная от центра к внешнему (h + w/2) и внутреннему (h − w/2)
-   * полуразмеру: у квадрата так получаются и прямые стороны, и стыки по биссектрисе в углах (стык соседних сторон — одно и то же
-   * сечение, зазоров нет). Вершины граней не общие — нормали острые. UV: u — длина вдоль периметра в периодах штриховки, v — поперёк
-   * (метры / период), у боковых граней v продолжается за кромку, поэтому штриховка огибает бордюр.
+   * Круговая граница зоны: плоский пояс шириной ringWidth, ось — ровно на радиусе radius.
+   * Вершины ЛЕЖАТ НА РЕЛЬЕФЕ (getGroundHeight + ringLift), поэтому линия повторяет холмы и не мерцает с грунтом.
+   * Каждой вершине пишется угловое положение (aAngle) — по нему шейдер рисует бегущий пунктир без вращения меша
+   * (поворот геометрии сломал бы привязку к рельефу).
    */
-  _buildCurb() {
+  _buildBoundary() {
     const c = this.config;
-    const h = c.halfSize;
-    const w = c.curbWidth;
-    const hOut = h + w / 2;
-    const hIn = h - w / 2;
-    const N = Math.round((2 * h) / c.curbStep); // секций на сторону
-    const P = c.hatchPeriod;
-    const faceH = c.curbHeight + c.curbSink; // высота боковой грани
-    const ground = (ox, oz) => this.world.getGroundHeight(this.x + ox, this.z + oz) - this.baseY; // группа стоит на baseY
-    const corners = [[-h, -h], [h, -h], [h, h], [-h, h]];
+    const N = c.ringSegments;
+    const R = c.radius;
+    const half = c.ringWidth / 2;
     const pos = [];
-    const uv = [];
+    const ang = [];
     const idx = [];
-    const vert = (x, z, y, u, v) => { pos.push(x, y, z); uv.push(u, v); };
-
-    for (let side = 0; side < 4; side++) {
-      const [ax, az] = corners[side];
-      const [bx, bz] = corners[(side + 1) % 4];
-      const base = pos.length / 3;
-      for (let i = 0; i <= N; i++) {
-        const t = i / N;
-        const cx = ax + (bx - ax) * t; // точка на центровой линии
-        const cz = az + (bz - az) * t;
-        const u = ((side * N + i) * c.curbStep) / P; // длина вдоль периметра, в периодах
-        const ox = (cx * hOut) / h, oz = (cz * hOut) / h; // наружное кольцо
-        const ix = (cx * hIn) / h, iz = (cz * hIn) / h; // внутреннее кольцо
-        const go = ground(ox, oz), gi = ground(ix, iz);
-        const vIn = w / P; // v внутренней кромки (наружная = 0)
-        // 6 вершин сечения: [0] верх-снаружи, [1] верх-внутри, [2] боковая-снаружи-верх, [3] боковая-снаружи-низ, [4] боковая-внутри-верх, [5] боковая-внутри-низ
-        vert(ox, oz, go + c.curbHeight, u, 0);
-        vert(ix, iz, gi + c.curbHeight, u, vIn);
-        vert(ox, oz, go + c.curbHeight, u, 0);
-        vert(ox, oz, go - c.curbSink, u, -faceH / P);
-        vert(ix, iz, gi + c.curbHeight, u, vIn);
-        vert(ix, iz, gi - c.curbSink, u, vIn + faceH / P);
-      }
-      for (let i = 0; i < N; i++) {
-        const k0 = base + i * 6;
-        const k1 = k0 + 6;
-        // верх: (верх-снаружи, верх-внутри) двух соседних сечений
-        idx.push(k0, k0 + 1, k1, k0 + 1, k1 + 1, k1);
-        // наружная и внутренняя боковые грани
-        idx.push(k0 + 2, k0 + 3, k1 + 2, k0 + 3, k1 + 3, k1 + 2);
-        idx.push(k0 + 4, k1 + 4, k0 + 5, k1 + 4, k1 + 5, k0 + 5);
+    for (let i = 0; i <= N; i++) {
+      const a = (i / N) * Math.PI * 2;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      for (const r of [R - half, R + half]) {
+        const x = cos * r;
+        const z = sin * r;
+        pos.push(x, this.world.getGroundHeight(this.x + x, this.z + z) - this.baseY + c.ringLift, z);
+        ang.push(a);
       }
     }
-    // Защита от «мусорного» рельефа: если хоть одна высота не число (getGroundHeight вызывается с NaN-координатами),
-    // сетку не создаём — иначе в буфер попадут NaN-вершины, а Three на каждый кадр печатает предупреждение.
-    for (let i = 0; i < pos.length; i++) {
-      if (Number.isFinite(pos[i])) continue;
-      console.warn('[CapturePoint] бордюр: getGroundHeight вернул не число — разметка зоны пропущена');
-      this.curb = null;
+    for (let i = 0; i < N; i++) {
+      const a0 = i * 2;
+      const a1 = (i + 1) * 2;
+      idx.push(a0, a1, a0 + 1, a0 + 1, a1, a1 + 1);
+    }
+    // Защита от «мусорного» рельефа: NaN-вершины заставили бы Three ругаться каждый кадр — тогда линии просто нет.
+    for (const v of pos) {
+      if (Number.isFinite(v)) continue;
+      console.warn('[CapturePoint] граница зоны: getGroundHeight вернул не число — линия зоны пропущена');
+      this.boundary = null;
       return;
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setAttribute('aAngle', new THREE.Float32BufferAttribute(ang, 1));
     geo.setIndex(idx);
-    geo.computeVertexNormals();
     geo.computeBoundingSphere();
-    this.curb = new THREE.Mesh(geo, this._mats.curb);
-    this.curb.name = 'ZoneCurb';
-    this.group.add(this.curb);
+
+    this._ringMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(c.colors.ringNeutral) },
+        uOpacity: { value: 0.85 },
+        uPhase: { value: 0 }, // смещение пунктира (бегущая волна сегментов)
+        uDash: { value: 0 }, // 0 — сплошная линия, 1 — пунктир владельца
+        uDashCount: { value: c.ringDashCount },
+      },
+      vertexShader: `
+        attribute float aAngle;
+        varying float vAngle;
+        void main() {
+          vAngle = aAngle;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        uniform float uPhase;
+        uniform float uDash;
+        uniform float uDashCount;
+        varying float vAngle;
+        void main() {
+          float s = fract(vAngle / 6.2831853 * uDashCount - uPhase);
+          float dash = smoothstep(0.0, 0.04, s) * smoothstep(0.58, 0.50, s); // сегмент с мягкими краями
+          float a = uOpacity * mix(1.0, dash, uDash);
+          if (a <= 0.004) discard;
+          gl_FragColor = vec4(uColor, a);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    this.boundary = new THREE.Mesh(geo, this._ringMat);
+    this.boundary.name = 'ZoneBoundary';
+    this.boundary.frustumCulled = false;
+    this.boundary.renderOrder = 1;
+    this.boundary.castShadow = false;
+    this.boundary.receiveShadow = false;
+    this.group.add(this.boundary);
+
+    this._colRingNeutral = new THREE.Color(c.colors.ringNeutral);
+    this._colRingAlly = new THREE.Color(c.colors.ringAlly);
+    this._colRingEnemy = new THREE.Color(c.colors.ringEnemy);
+  }
+
+  /**
+   * Кадр границы. Взятая точка (|value| = 1): линия красится в цвет владельца и превращается в бегущий пунктир —
+   * ровный «радар», показывающий, что зона удерживается. Пока идёт захват или спор — линия белая и неподвижная.
+   */
+  _updateBoundary(dt) {
+    if (!this.boundary) return;
+    const c = this.config;
+    const locked = this.owner !== 'neutral';
+    const target = locked ? (this.owner === 'ally' ? this._colRingAlly : this._colRingEnemy) : this._colRingNeutral;
+    const k = Math.min(1, dt * 7);
+    this._ringMat.uniforms.uColor.value.lerp(target, k);
+    this.ringDash = damp(this.ringDash, locked ? 1 : 0, 6, dt);
+    this._ringMat.uniforms.uDash.value = this.ringDash;
+    this._ringMat.uniforms.uOpacity.value = locked ? 0.95 : 0.85;
+    if (locked) {
+      this.ringPhase = (this.ringPhase + dt * c.ringSpinSpeed) % 1;
+      this._ringMat.uniforms.uPhase.value = this.ringPhase;
+    }
+    // пока пунктира нет, фаза не важна; но при возврате в пунктир продолжаем с того же места — без рывка
   }
 }

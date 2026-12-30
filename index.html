@@ -17,14 +17,16 @@
       #app { position: fixed; inset: 0; }
       #app canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
 
-      /* Прицел строго по центру экрана */
+      /* Прицел строго по центру экрана: центр элемента совпадает с центром вьюпорта.
+         Смещение задаётся только transform — никаких margin/top-поправок, иначе перекрестие «висит» выше центра. */
       #crosshair {
         position: fixed;
         left: 50%;
         top: 50%;
         width: 48px;
         height: 48px;
-        margin: -24px 0 0 -24px;
+        margin: 0;
+        transform: translate(-50%, -50%);
         pointer-events: none;
       }
 
@@ -61,54 +63,19 @@
         100% { transform: scale(1); }
       }
 
-      /* Спидометр: мини-плашка ПОД диском компаса — графит rgba(18,22,20,0.85), рамка 1 px, янтарные моноширинные цифры.
-         Плашка (альфа 0.85) читается на траве, дороге и небе одинаково: контраст янтарных цифр 6.4:1 на реальной траве
-         и не ниже 4.8:1 даже при чисто белом фоне за плашкой (порог WCAG AA для текста — 4.5:1). Компас приподнят на --speed-h (см. #tactical). */
-      /* Единый плотный трафаретный моноширинный шрифт циферблатов: диск компаса (С/В/Ю/З), спидометр и таймер. Шрифты не
-         встроены (игра — один автономный файл без сети): подхватывается первый установленный из списка, иначе Consolas/monospace. */
-      :root { --speed-h: 26px; --stencil: 'Roboto Condensed', 'DIN Condensed', 'Consolas', monospace; }
-      #hud {
-        position: fixed;
-        left: 16px;
-        bottom: 12px;
-        width: var(--tw-size);
-        height: 22px;
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        pointer-events: none;
-      }
-      #hudSpeed {
-        box-sizing: border-box;
-        display: flex;
-        align-items: baseline;
-        justify-content: center;
-        gap: 6px;
-        min-width: 96px;
-        height: 22px;
-        padding: 0 10px;
-        align-items: center;
-        background: rgba(18, 22, 20, 0.85);
-        border: 1px solid #3d443a;
-        border-radius: 2px;
-        font-family: var(--stencil);
-        font-weight: 700;
-        font-size: 16px;
-        line-height: 1;
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        font-variant-numeric: tabular-nums;
-        color: #c9a227;
-      }
-      #hudSpeedValue { display: inline-block; min-width: 2ch; text-align: right; }
-      #hudSpeed .unit {
-        font-family: var(--stencil);
-        font-weight: 700;
-        font-size: 11px;
-        line-height: 1;
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        color: #aab295;
+      /* ── Общая палитра боевого HUD ────────────────────────────────────────────────────────────────────────────────
+         Строгий матовый графит с тонкой рамкой: без бутафорских шурупов, сканлайнов и прочего декора. Цвета — олива
+         (свои), приглушённый красный (враг), янтарь (время/внимание). Шрифт циферблатов — плотный трафаретный
+         моноширинный: шрифты не встроены (игра — один автономный файл без сети), берётся первый установленный
+         из списка, иначе Consolas/monospace. */
+      :root {
+        --stencil: 'Roboto Condensed', 'DIN Condensed', 'Consolas', monospace;
+        --hud-bg: rgba(15, 17, 16, 0.8);   /* фон всех панелей — один на весь HUD */
+        --hud-edge: #2d332c;               /* рамка панелей и шкал */
+        --hud-text: #cfd8b8;               /* основной текст телеметрии */
+        --hud-olive: #a3b878;              /* олива: свои, захват */
+        --hud-red: #b8493a;                /* враг */
+        --hud-amber: #d3ad35;              /* таймер, внимание */
       }
 
       #hint {
@@ -156,211 +123,263 @@
       .rt-mark { stroke: rgba(26, 26, 26, 0.85); stroke-width: 1.25px; }
       .rt-chevron { stroke: rgba(26, 26, 26, 0.88); stroke-width: 1.5px; stroke-linejoin: miter; }
 
-      /* Тактический виджет в левом нижнем углу: строгий векторный силуэт боевой машины (вид сверху) на компасе.
-         Верх виджета = направление взгляда камеры. Корпус повёрнут на (курс корпуса − взгляд камеры), башня — ещё на
-         (угол башни относительно корпуса), поэтому ствол показывает ТОЧНЫЙ угол к корпусу, а кольцо с буквами С/В/Ю/З
-         вращается и показывает стороны света. Всё рисует ui.js (updateTactical).
-         Размер задаёт одна переменная --tw-size (диаметр круга, px); SVG масштабируется вместе с ней, а левый отступ
-         спидометра (#hud) считается от неё же. Стиль: приглушённый армейский монохром — тёмный полупрозрачный диск,
-         тонкие (1–1.5 px) линии светлой оливы, без заливок-пятен, свечения и размытия. */
-      :root { --tw-size: 176px; }
+      /* ── Радар / «кукла» танка (левый нижний угол) ────────────────────────────────────────────────────────────────
+         Один прибор: круглая плита с векторным силуэтом машины (вид сверху) и строка телеметрии под ней.
+         Из виджета УБРАН весь визуальный шум — стороны света, круговые засечки компаса, перекрестие, насечки траков.
+         Осталось только функциональное: неподвижная подложка, корпус, повёрнутый на (курс − взгляд камеры), башня
+         со стволом поверх корпуса (угол башни относительно корпуса) и цифры «курс / скорость».
+         Силуэт: ровные сплошные заливки оливы по яркостям (гусеницы темнее, корпус средний, лобовой лист и башня
+         светлее) и тонкая тёмная окантовка 1 px — никаких делений, штрихов и «траков». Размер задаёт --tw-size. */
+      :root { --tw-size: 168px; }
       @media (max-height: 640px) { :root { --tw-size: 132px; } }
       #tactical {
         position: fixed;
         left: 16px;
-        bottom: calc(12px + var(--speed-h)); /* над строкой скорости */
+        bottom: 12px;
+        box-sizing: border-box;
         width: var(--tw-size);
-        height: var(--tw-size);
+        padding: 6px 6px 0;
+        background: var(--hud-bg);
+        border: 1px solid var(--hud-edge);
+        border-radius: 3px;
         pointer-events: none;
       }
-      #tactical svg { display: block; width: 100%; height: 100%; overflow: visible; }
-      .tw-bg { fill: rgba(16, 18, 14, 0.72); }
-      .tw-rim { fill: none; stroke: rgba(0, 0, 0, 0.5); stroke-width: 3px; }
-      .tw-ring { fill: none; stroke: rgba(185, 194, 154, 0.7); stroke-width: 1.2px; }
-      .tw-tick { stroke: rgba(185, 194, 154, 0.55); stroke-width: 0.7px; }
-      .tw-tick.major { stroke: rgba(210, 217, 184, 0.92); stroke-width: 0.95px; }
-      .tw-card {
-        fill: rgba(205, 211, 183, 0.96);
+      #twPlate { display: block; width: 100%; height: auto; overflow: visible; }
+      .tw-plate { fill: rgba(255, 255, 255, 0.022); }               /* чуть светлее панели — диск читается */
+      .tw-plate-edge { fill: none; stroke: var(--hud-edge); stroke-width: 1px; }
+      /* силуэт машины — только плоские заливки и окантовка */
+      .tw-track { fill: #4a5537; stroke: #0b0d08; stroke-width: 1px; stroke-linejoin: miter; }
+      .tw-hull { fill: #6b7752; stroke: #0b0d08; stroke-width: 1px; stroke-linejoin: miter; }
+      .tw-glacis { fill: #8a9769; stroke: none; }
+      .tw-turret { fill: #9aa87b; stroke: #0b0d08; stroke-width: 1px; stroke-linejoin: miter; }
+      .tw-gun { fill: #b8c29c; stroke: #0b0d08; stroke-width: 1px; stroke-linejoin: miter; }
+      /* Строка телеметрии: курс слева, скорость справа. Моноширинные цифры, волосяной разделитель сверху. */
+      #twTelemetry {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 8px;
+        margin-top: 5px;
+        padding: 4px 3px 5px;
+        border-top: 1px solid var(--hud-edge);
         font-family: var(--stencil);
         font-weight: 700;
-        font-size: 14px;
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        text-rendering: geometricPrecision;
-        text-anchor: middle;
-        dominant-baseline: central;
+        font-size: 13px;
+        line-height: 1;
+        letter-spacing: 0.06em;
+        font-variant-numeric: tabular-nums;
+        color: var(--hud-text);
       }
-      .tw-card.north { fill: #e0e8bd; }
-      .tw-lubber { fill: #cfd6b3; stroke: #14160f; stroke-width: 0.8px; stroke-linejoin: miter; }
-      /* машина — чёткая векторная схема (вид сверху): плоские заливки приглушённой оливы по ярусам яркости (гусеницы темнее, корпус
-         средний, лобовой лист и башня светлее — читаются на тёмном диске), тонкие тёмные кромки 0.8 px, только прямые углы */
-      .tw-track { fill: #4d5838; stroke: #0b0d08; stroke-width: 0.9px; stroke-linejoin: miter; }
-      .tw-links { fill: none; stroke: rgba(8, 10, 6, 0.62); stroke-width: 12.6px; stroke-dasharray: 1.1 2.9; } /* траки: шаг 4 px */
-      .tw-hull { fill: #6b7752; stroke: #0b0d08; stroke-width: 0.9px; stroke-linejoin: miter; }
-      .tw-glacis { fill: #8a9769; stroke: none; }
-      .tw-edge { fill: none; stroke: #0b0d08; stroke-width: 0.9px; stroke-linecap: butt; }
-      .tw-hatch { fill: #2c3324; stroke: #0b0d08; stroke-width: 0.7px; stroke-linejoin: miter; }
-      .tw-turret { fill: #98a579; stroke: #0b0d08; stroke-width: 0.9px; stroke-linejoin: miter; }
-      .tw-mantlet { fill: #2f3626; stroke: #0b0d08; stroke-width: 0.8px; stroke-linejoin: miter; }
-      .tw-gun { fill: #b4be98; stroke: #0b0d08; stroke-width: 0.8px; stroke-linejoin: miter; }
+      #twHeading { color: var(--hud-amber); }
+      #twSpeed .unit { font-size: 10px; letter-spacing: 0.09em; color: #8e9880; margin-left: 3px; }
 
-      /* ── HUD режима «Захват точки» (ui.js → updateMode) ──────────────────────────────────────────────────────────
-         «Парящий» и компактный: НИКАКИХ подложек и массивных рамок — только тонкие полоски счёта (5 px), таймер и ряд
-         мелких сегментов захвата. Читаемость на любом фоне — за счёт тёмной подложки самих полосок/сегментов и жёсткой
-         (не размытой) тени у цифр. Янтарь — таймер, зелёный — союзники, красный — враг. Появления — opacity + translateY, 0.3 с. */
+      /* ── Боевой HUD режима «Захват точки» (ui.js → updateMode) ───────────────────────────────────────────────────
+         Верхняя панель — компактная плита 38 px с тактическим срезом углов 45° (clip-path), тонкая рамка 1 px.
+         Внутри: слева шкала очков союзников, в центре таймер и иконка базы A, справа шкала врагов. Числа очков —
+         простыми цифрами на внешних краях. Полосы тонкие (5 px), сплошные и насыщенные, НАПОЛНЯЮТСЯ по мере набора:
+         зелёная растёт от таймера влево, красная — от таймера вправо.
+         Индикатор захвата отдельной плиты НЕ имеет — он парит под панелью (см. ниже). */
       #modeHud {
-        --mh-ally: #5a7a4a;
-        --mh-enemy: #8a4038;
-        --mh-neutral: #6b6f5e;
-        --mh-amber: #c9a227;
         position: fixed;
-        top: 8px;
+        top: 10px;
         left: 0;
         right: 0;
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 9px;
+        gap: 6px;
         pointer-events: none;
         font-family: Consolas, "Courier New", monospace;
       }
+      /* Панель со срезом углов. Обычный border по такому контуру не идёт, поэтому рамка нарисована самой панелью:
+         фон панели = цвет рамки (--hud-edge), а внутри лежит ::before с фоном --hud-bg, срезанный тем же контуром
+         на 1 px меньше. Внутренний контур = внешний минус 1 px по каждой стороне. */
       .mh-panel {
+        --cut: 9px;
+        position: relative;
+        box-sizing: border-box;
+        width: 736px;
+        height: 38px;
+        padding: 1px 12px;   /* 12 px по бокам: цифры счёта не наезжают на срез фаски */
         display: flex;
-        align-items: flex-start;
-        gap: 12px;
+        align-items: center;
+        gap: 16px;
+        background: var(--hud-edge);
+        clip-path: polygon(
+          var(--cut) 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% calc(100% - var(--cut)),
+          calc(100% - var(--cut)) 100%, var(--cut) 100%, 0 calc(100% - var(--cut)), 0 var(--cut)
+        );
         opacity: 0;
         transform: translateY(-6px);
         transition: opacity 0.3s, transform 0.3s;
       }
+      .mh-panel::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background: var(--hud-bg);
+        clip-path: polygon(
+          calc(var(--cut) + 0.1px) 1px, calc(100% - var(--cut) - 0.1px) 1px, calc(100% - 1px) calc(var(--cut) + 0.1px),
+          calc(100% - 1px) calc(100% - var(--cut) - 0.1px), calc(100% - var(--cut) - 0.1px) calc(100% - 1px),
+          calc(var(--cut) + 0.1px) calc(100% - 1px), 1px calc(100% - var(--cut) - 0.1px), 1px calc(var(--cut) + 0.1px)
+        );
+      }
+      .mh-panel > * { position: relative; z-index: 1; }
       .mh-panel.show { opacity: 1; transform: translateY(0); }
-      /* тонкая полоска счёта: 5 px, без рамки (только контур в 1 px для читаемости на светлом небе) */
+      /* стороны: число на внешнем краю, шкала ближе к таймеру. Шкала — фиксированные 210 px:
+         полоса больше не сжата между цифрой и таймером, а вокруг плашки «A» остаётся воздух. */
+      .mh-side { flex: 1 1 auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
+      .mh-side.enemy { justify-content: flex-end; }
+      /* Слот числа: одинаковые фиксированные 40 px слева и справа, текст по центру слота.
+         Поэтому «0» и «96» стоят на одном расстоянии от среза панели — без перекоса между сторонами. */
+      .mh-num {
+        flex: 0 0 40px;
+        width: 40px;
+        box-sizing: border-box;
+        text-align: center;
+        font: 700 13px/1 var(--stencil);
+        letter-spacing: 0.04em;
+        font-variant-numeric: tabular-nums;
+        color: #e6ecd8;
+      }
+      /* Шкала: тонкая (5 px) и сочная — насыщенная заливка с верхним блеском и медленным бликом.
+         Направление роста: зелёная — от таймера к левому краю, красная — от таймера к правому. */
       .mh-bar {
         position: relative;
-        box-sizing: border-box;
-        width: 150px;
+        flex: 0 0 256px;
         height: 5px;
-        margin-top: 7px; /* середина полоски — на уровне середины цифр таймера */
-        background: rgba(0, 0, 0, 0.42);
-        outline: 1px solid rgba(0, 0, 0, 0.28);
+        background: rgba(0, 0, 0, 0.55);
         overflow: hidden;
       }
-      /* Заливка растёт ОТ КРАЁВ К ЦЕНТРУ: у союзников (полоса слева от таймера) — от левого края вправо, у врага (справа) — от правого
-         края влево. Якорь заливки — внешний край полосы. */
       .mh-fill {
         position: absolute;
         top: 0;
         bottom: 0;
         width: 0;
-        overflow: hidden; /* блик не выходит за заливку */
+        overflow: hidden;
+        background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0) 70%);
       }
-      .mh-bar.ally .mh-fill { left: 0; background-color: var(--mh-ally); }
-      .mh-bar.enemy .mh-fill { right: 0; background-color: var(--mh-enemy); }
-      /* Бегущая световая волна поверх заливки (как у полосы прогресса Windows): полупрозрачный белый блик шириной 36 px, цикл 2 с,
-         без остановок. Двигается свойство left псевдоэлемента: 100 % — ширина самой заливки, поэтому блик проходит заливку целиком
-         при любой её ширине (в начале матча она — несколько пикселей) и направление не зависит от интерполяции background-position.
-         Союзники: слева направо (от края к таймеру); враг: справа налево (от края к таймеру) — волна всегда бежит К ЦЕНТРУ. */
+      .mh-bar.ally .mh-fill { right: 0; background-color: #8fc95a; }
+      .mh-bar.enemy .mh-fill { left: 0; background-color: #d2503c; }
       .mh-fill::after {
         content: '';
         position: absolute;
         top: 0;
         bottom: 0;
-        left: -36px;
-        width: 36px;
-        background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.4) 50%, rgba(255, 255, 255, 0) 100%);
-        animation-duration: 2s;
-        animation-timing-function: linear;
-        animation-iteration-count: infinite;
+        left: -30px;
+        width: 30px;
+        background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.45) 50%, rgba(255, 255, 255, 0) 100%);
+        animation: mhSheen 3.4s linear infinite;
       }
-      .mh-bar.ally .mh-fill::after { animation-name: mhSheenToCenterRight; }
-      .mh-bar.enemy .mh-fill::after { animation-name: mhSheenToCenterLeft; }
-      @keyframes mhSheenToCenterRight { from { left: -36px; } to { left: 100%; } }
-      @keyframes mhSheenToCenterLeft { from { left: 100%; } to { left: -36px; } }
-      .mh-center { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+      @keyframes mhSheen { from { left: -30px; } to { left: 100%; } }
+      /* Центр: таймер и под ним иконка базы A (буква в квадратной рамке с заливкой прогресса). */
+      .mh-center { flex: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; }
       #modeTimer {
         min-width: 5ch;
         text-align: center;
         font-family: var(--stencil);
         font-weight: 700;
-        font-size: 19px;
-        line-height: 18px;
-        text-transform: uppercase;
+        font-size: 18px;
+        line-height: 16px;
         letter-spacing: 0.08em;
         font-variant-numeric: tabular-nums;
-        color: var(--mh-amber);
-        text-shadow: 0 1px 0 rgba(0, 0, 0, 0.7), 0 -1px 0 rgba(0, 0, 0, 0.35); /* жёсткий контур, не свечение */
+        color: var(--hud-amber);
+        text-shadow: 0 1px 0 rgba(0, 0, 0, 0.75);
       }
-      #modePoints { display: flex; gap: 4px; justify-content: center; height: 14px; }
+      #modePoints { display: flex; gap: 5px; justify-content: center; }
       .mh-point {
         position: relative;
         box-sizing: border-box;
-        width: 14px;
-        height: 14px;
-        border: 1px solid rgba(225, 229, 210, 0.6);
-        background: rgba(150, 155, 140, 0.34);
-        overflow: hidden;
+        width: 16px;
+        height: 16px;
         display: flex;
         align-items: center;
         justify-content: center;
+        background: rgba(0, 0, 0, 0.45);
+        border: 1px solid #4a5344;
+        overflow: hidden;
+        transition: border-color 0.4s;
       }
-      /* заливка снизу вверх пропорционально |value|; цвет — по владельцу, перекраска плавная */
-      .mh-point .pf { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background-color: var(--mh-neutral); transition: background-color 0.5s; }
-      .mh-point.ally .pf { background-color: var(--mh-ally); }
-      .mh-point.enemy .pf { background-color: var(--mh-enemy); }
-      .mh-point.neutral .pf { background-color: var(--mh-neutral); }
-      .mh-point .pl { position: relative; font: 700 9px/1 Consolas, "Courier New", monospace; color: rgb(20, 22, 18); }
-      /* Индикатор захвата — тактический MFD (как на приборах бронетехники): тонкая рамка 1 px, строка статуса и ряд из 20 наклонных
-         сегментов (прямоугольники со скосом skewX(−20°)). Появляется снизу (opacity + translateY), только когда игрок в зоне.
-         Горящие сегменты — яркий сплошной оливково-зелёный (союзники) или красный (враг); свечения и размытия нет, подсветка
-         только цветом заливки и светлой кромкой. */
+      .mh-point .pf {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 0;
+        background-color: #6b6f5e;
+        opacity: 0.85;
+        transition: height 0.25s linear, background-color 0.5s;
+      }
+      .mh-point .pl {
+        position: relative;
+        font: 700 10px/1 var(--stencil);
+        color: #e6ecd2;
+        text-shadow: 0 1px 0 rgba(0, 0, 0, 0.8);
+      }
+      .mh-point.ally { border-color: #6f8a4c; }
+      .mh-point.ally .pf { background-color: #8fc95a; }
+      .mh-point.ally .pl { color: #dbe8bd; }
+      .mh-point.enemy { border-color: #8f3d33; }
+      .mh-point.enemy .pf { background-color: #d2503c; }
+      .mh-point.enemy .pl { color: #f0c0b6; }
+
+      /* ── Индикатор захвата: монолитная плашка с внутренней заливкой ────────────────────────────────────────────────
+         Никаких внешних скоб: всё внутри одного прямоугольника. Слева направо растёт полупрозрачная заливка прогресса
+         (цвет — по захватывающей стороне), текст лежит поверх неё и читается на любой длине заливки.
+         Плашка: высота 24 px, скругление 2 px, тёмная подложка rgba(15, 17, 16, 0.85), отступы по краям 11 px.
+         При 100 % заливка становится плотной, текст — тёмным: «ТОЧКА A ЗАХВАЧЕНА» на цветной плате. */
       #captureBar {
-        /* Тактический фон панели: графит, сканлайны (горизонтальная штриховка 1 px через 3 px) и 4 точки-метиза по углам.
-           Всё нарисовано плоскими SVG-плитками (data-URI) — ни градиентов, ни свечения, ни скруглений больше 2 px. */
-        --scan: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='3'%3E%3Crect width='4' height='1' fill='%23b9c29a' fill-opacity='.075'/%3E%3C/svg%3E");
-        --rivet: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3'%3E%3Ccircle cx='1.5' cy='1.5' r='1.25' fill='%23b9c29a' fill-opacity='.6'/%3E%3C/svg%3E");
-        box-sizing: border-box;
+        --cl-color: #cfd8c0;      /* нейтраль — дымчато-белый; свой/чужой/блокировка перекрашивают заливку */
         display: flex;
-        flex-direction: column;
         align-items: center;
-        gap: 4px;
-        padding: 4px 9px 5px;
-        background-color: rgba(18, 22, 20, 0.9);
-        background-image: var(--rivet), var(--rivet), var(--rivet), var(--rivet), var(--scan);
-        background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, repeat;
-        background-position: left 3px top 3px, right 3px top 3px, left 3px bottom 3px, right 3px bottom 3px, 0 0;
-        background-size: 3px 3px, 3px 3px, 3px 3px, 3px 3px, 4px 3px;
-        border: 1px solid #3d443a;
-        border-radius: 2px;
+        justify-content: center;
         opacity: 0;
-        transform: translateY(8px);
+        transform: translateY(6px);
         transition: opacity 0.3s, transform 0.3s;
       }
       #captureBar.show { opacity: 1; transform: translateY(0); }
+      #captureBar.ally { --cl-color: #8fc95a; }
+      #captureBar.enemy { --cl-color: #d2503c; }
+      #captureBar.contested { --cl-color: var(--hud-amber); }
       #captureStatus {
-        height: 11px;
-        font: 700 10px/11px Consolas, "Courier New", monospace;
-        letter-spacing: 0.14em;
-        white-space: pre; /* пробелы внутри скобок значимы */
-        color: #c3cbaa;
-      }
-      #captureBar.contested #captureStatus { color: var(--mh-amber); } /* БЛОКИРОВКА — янтарным */
-      #captureSegs { display: flex; gap: 3px; padding: 0 3px; } /* боковой запас — под вынос скоса крайних сегментов */
-      #captureSegs i {
-        flex: none;
+        position: relative;
         box-sizing: border-box;
-        width: 7px;
-        height: 12px;
-        transform: skewX(-20deg);
-        background: #232824;
-        border: 1px solid #0c0e0b;
-        /* граница заполнения сдвигается плавно (~0.15 с), а не щёлкает; зажигание идёт справа налево (см. ui.js) */
-        transition: background-color 0.15s linear, border-color 0.15s linear;
+        height: 24px;
+        display: flex;
+        align-items: center;
+        padding: 0 11px;
+        overflow: hidden;
+        border-radius: 2px;
+        background: rgba(15, 17, 16, 0.85);
+        font: 700 12px/16px var(--stencil);
+        letter-spacing: 0.14em;
+        white-space: nowrap;
+        color: #dfe7cd;
+        transition: color 0.25s, background-color 0.25s;
       }
-      #captureBar #captureSegs i.on { background: #8bb04e; border-color: #b9d68a; } /* горят N правых сегментов; значение 0 не зажигает ничего */
-      #captureBar.ally #captureSegs i.on { background: #8bb04e; border-color: #b9d68a; }
-      #captureBar.enemy #captureSegs i.on { background: #c4503f; border-color: #e58f80; }
-      /* точка оспаривается (в зоне обе стороны, перевеса нет): горящие сегменты плавно пульсируют по яркости */
-      #captureBar.contested #captureSegs i.on { animation: mhPulse 1.4s ease-in-out infinite; }
-      @keyframes mhPulse { 0%, 100% { opacity: 0.42; } 50% { opacity: 1; } }
+      /* Заливка прогресса: слева направо, полупрозрачная, чтобы текст оставался читаемым. */
+      #captureFill {
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        width: 0;
+        background-color: var(--cl-color);
+        opacity: 0.42;
+        /* ширину пишет ui.js каждый кадр (значение и так сглажено логикой захвата) — transition только для цвета */
+        transition: background-color 0.3s, opacity 0.25s;
+      }
+      #captureText {
+        position: relative;
+        z-index: 1;
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+      }
+      #captureBar.contested #captureStatus { color: var(--hud-amber); }
+      /* 100 %: плотная заливка + короткая подтверждающая вспышка */
+      #captureBar.locked #captureFill { opacity: 1; }
+      #captureBar.locked #captureStatus { color: #10130d; }
+      #captureBar.locked #captureText { text-shadow: none; }
+      #captureBar.flash #captureStatus { animation: capFlash 0.55s ease-out 1; }
     </style>
   </head>
   <body>
@@ -396,63 +415,54 @@
       </svg>
     </div>
 
-    <!-- Тактический виджет: корпус и башня на компасе (ui.js → updateTactical). Начало координат SVG — центр круга,
-         1 единица = 1 px при --tw-size: 176px. Вращаются: twTicks (кольцо), twHull (корпус), twTurret (башня вокруг оси погона). -->
+    <!-- Радар / «кукла» танка (ui.js → updateTactical). Начало координат SVG — центр круга, 1 единица = 1 px.
+         Вращаются только twHull (корпус относительно взгляда камеры) и twTurret (башня относительно корпуса).
+         Гусеницы — ровные сплошные контуры, корпус с наклонным лобовым листом, башня со стволом. Никаких насечек. -->
     <div id="tactical" aria-hidden="true">
-      <svg viewBox="-88 -88 176 176">
-        <circle class="tw-bg" r="83" />
-        <g id="twTicks"></g>
-        <circle class="tw-rim" r="84" />
-        <circle class="tw-ring" r="83" />
-        <text id="twN" class="tw-card north">С</text>
-        <text id="twE" class="tw-card">В</text>
-        <text id="twS" class="tw-card">Ю</text>
-        <text id="twW" class="tw-card">З</text>
-        <!-- взгляд камеры — всегда вверх (неподвижный указатель на ободе) -->
-        <polygon class="tw-lubber" points="-4.4,-86 4.4,-86 0,-77" />
+      <svg id="twPlate" viewBox="-88 -88 176 176">
+        <circle class="tw-plate" r="83" />
+        <circle class="tw-plate-edge" r="83" />
         <g id="twHull">
-          <!-- гусеницы: широкие (16 px) скошенные спереди прямоугольники; поперечные насечки траков с шагом 4 px -->
           <polygon class="tw-track" points="-31,-31 -27,-35 -19,-35 -15,-31 -15,37 -31,37" />
           <polygon class="tw-track" points="15,-31 19,-35 27,-35 31,-31 31,37 15,37" />
-          <line class="tw-links" x1="-23" y1="-33.6" x2="-23" y2="35.6" />
-          <line class="tw-links" x1="23" y1="-33.6" x2="23" y2="35.6" />
-          <!-- корпус: прямая корма; борта сходятся к носу — скошенный лобовой лист (ВЛД) -->
           <polygon class="tw-hull" points="-19,33 19,33 19,-10 14,-32 -14,-32 -19,-10" />
-          <polygon class="tw-glacis" points="-18.55,-12 18.55,-12 14,-31.55 -14,-31.55" />
-          <line class="tw-edge" x1="-18.6" y1="-12" x2="18.6" y2="-12" />
-          <rect class="tw-hatch" x="-4.5" y="-27" width="9" height="5" />
-          <path class="tw-edge" d="M -10 21 H 10 M -10 25 H 10 M -10 29 H 10" />
-          <!-- башня: ось погона в (0, 4) корпуса; всё внутри twTurret поворачивается вокруг неё. Ствол рисуется ПОД башней -->
+          <polygon class="tw-glacis" points="-18.5,-12 18.5,-12 14,-31.5 -14,-31.5" />
           <g transform="translate(0 4)">
             <g id="twTurret">
               <rect class="tw-gun" x="-2" y="-54" width="4" height="34" />
-              <rect class="tw-gun" x="-3.8" y="-60" width="7.6" height="6.5" />
-              <path class="tw-edge" d="M -3.8 -58 H 3.8 M -3.8 -55.6 H 3.8" />
-              <rect class="tw-mantlet" x="-6.5" y="-22" width="13" height="5.5" />
+              <rect class="tw-gun" x="-3.6" y="-60" width="7.2" height="6.5" />
               <polygon class="tw-turret" points="-8,-18 8,-18 13,-13 13,10 9,17 -9,17 -13,10 -13,-13" />
-              <path class="tw-edge" d="M -10.5 6 H 10.5" />
-              <rect class="tw-hatch" x="2" y="-3" width="6" height="6" />
             </g>
           </g>
         </g>
       </svg>
+      <div id="twTelemetry">
+        <span id="twHeading">000°</span>
+        <span id="twSpeed"><span id="hudSpeedValue">0</span><span class="unit">КМ/Ч</span></span>
+      </div>
     </div>
 
-    <div id="hud">
-      <div id="hudSpeed"><span id="hudSpeedValue">0</span><span class="unit">КМ/Ч</span></div>
-    </div>
-
-    <!-- Бортовой терминал режима: верхняя панель (счёт, таймер, точки) и полоса захвата. Наполняет ui.js (updateMode) -->
+    <!-- Бортовой терминал режима: верхняя панель (очки, таймер, иконка базы) и индикатор захвата.
+         Наполняет ui.js (buildModeHud / updateMode). -->
     <div id="modeHud" aria-hidden="true">
       <div id="modePanel" class="mh-panel">
-        <div class="mh-bar ally"><div id="barAlly" class="mh-fill"></div></div>
+        <div class="mh-side ally">
+          <span id="barAllyValue" class="mh-num">0</span>
+          <div class="mh-bar ally"><div id="barAlly" class="mh-fill"></div></div>
+        </div>
         <div class="mh-center">
           <div id="modeTimer">10:00</div>
           <div id="modePoints"></div>
         </div>
-        <div class="mh-bar enemy"><div id="barEnemy" class="mh-fill"></div></div>
+        <div class="mh-side enemy">
+          <div class="mh-bar enemy"><div id="barEnemy" class="mh-fill"></div></div>
+          <span id="barEnemyValue" class="mh-num">0</span>
+        </div>
       </div>
-      <div id="captureBar"><div id="captureStatus"></div><div id="captureSegs"></div></div>
+      <!-- Индикатор захвата: две угловые скобы стягиваются к центру вокруг статуса точки -->
+      <div id="captureBar">
+        <div id="captureStatus"><div id="captureFill"></div><span id="captureText">ТОЧКА A · 0%</span></div>
+      </div>
     </div>
 
     <div id="hint">
