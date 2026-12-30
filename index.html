@@ -176,9 +176,9 @@
       /* ── Боевой HUD режима «Захват точки» (ui.js → updateMode) ───────────────────────────────────────────────────
          Верхняя панель — компактная плита 38 px с тактическим срезом углов 45° (clip-path), тонкая рамка 1 px.
          Внутри: слева шкала очков союзников, в центре таймер и иконка базы A, справа шкала врагов. Числа очков —
-         простыми цифрами на внешних краях. Полосы тонкие (5 px), сплошные и насыщенные, НАПОЛНЯЮТСЯ по мере набора:
+         простыми цифрами на внешних краях. Полосы сплошные и насыщенные, НАПОЛНЯЮТСЯ по мере набора:
          зелёная растёт от таймера влево, красная — от таймера вправо.
-         Индикатор захвата отдельной плиты НЕ имеет — он парит под панелью (см. ниже). */
+         Индикатор захвата отдельной плиты НЕ имеет — он выезжает из-под панели в маске (см. ниже). */
       #modeHud {
         position: fixed;
         top: 10px;
@@ -226,28 +226,28 @@
       }
       .mh-panel > * { position: relative; z-index: 1; }
       .mh-panel.show { opacity: 1; transform: translateY(0); }
-      /* стороны: число на внешнем краю, шкала ближе к таймеру. Шкала — фиксированные 210 px:
-         полоса больше не сжата между цифрой и таймером, а вокруг плашки «A» остаётся воздух. */
+      /* стороны: число на внешнем краю, шкала ближе к таймеру. Ширина шкалы фиксирована (см. .mh-bar):
+         полоса не сжата между цифрой и таймером, а вокруг плашки «A» остаётся воздух. */
       .mh-side { flex: 1 1 auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
       .mh-side.enemy { justify-content: flex-end; }
-      /* Слот числа: одинаковые фиксированные 40 px слева и справа, текст по центру слота.
+      /* Слот числа: одинаковые фиксированные 46 px слева и справа, текст по центру слота.
          Поэтому «0» и «96» стоят на одном расстоянии от среза панели — без перекоса между сторонами. */
       .mh-num {
-        flex: 0 0 40px;
-        width: 40px;
+        flex: 0 0 46px;
+        width: 46px;
         box-sizing: border-box;
         text-align: center;
-        font: 700 13px/1 var(--stencil);
+        font: 700 17px/1 var(--stencil);
         letter-spacing: 0.04em;
         font-variant-numeric: tabular-nums;
         color: #e6ecd8;
       }
-      /* Шкала: тонкая (5 px) и сочная — насыщенная заливка с верхним блеском и медленным бликом.
+      /* Шкала: 10 px, насыщенная заливка с верхним блеском и медленным бликом.
          Направление роста: зелёная — от таймера к левому краю, красная — от таймера к правому. */
       .mh-bar {
         position: relative;
-        flex: 0 0 256px;
-        height: 5px;
+        flex: 0 0 250px;   /* было 256: слот числа вырос до 46 px, полосы ужаты на 6 px ОБЕ, чтобы стороны не разъехались */
+        height: 10px;
         background: rgba(0, 0, 0, 0.55);
         overflow: hidden;
       }
@@ -327,20 +327,38 @@
          Никаких внешних скоб: всё внутри одного прямоугольника. Слева направо растёт полупрозрачная заливка прогресса
          (цвет — по захватывающей стороне), текст лежит поверх неё и читается на любой длине заливки.
          Плашка: высота 24 px, скругление 2 px, тёмная подложка rgba(15, 17, 16, 0.85), отступы по краям 11 px.
-         При 100 % заливка становится плотной, текст — тёмным: «ТОЧКА A ЗАХВАЧЕНА» на цветной плате. */
+         ФИНАЛ — ОДНА НЕПРЕРЫВНАЯ АНИМАЦИЯ: ui.js каждый кадр пишет сюда --cap-lock (0…1, уже сглажен damp-ом), и от
+         этой единственной переменной производны плотность заливки, цвет и тень текста, его прозрачность и бегущий
+         блик. Классы .locked / .contested остаются только семантикой и ничем не переключают — рваного финала нет. */
+      /* Маска-окно под панелью: высота ровно по плашке (24 px), всё, что выше, обрезано краем маски.
+         Плашка не проявляется прозрачностью, а выезжает сверху: в покое она целиком в маске скрыта.
+         Почему маска, а не слой под панелью: фон панели полупрозрачный rgba(15, 17, 16, 0.8) — плашка
+         за ним просвечивала бы. Маска исключает это полностью. */
+      #captureReveal {
+        position: relative;
+        flex: none;
+        height: 24px;
+        overflow: hidden;
+        display: flex;
+        justify-content: center;
+      }
       #captureBar {
         --cl-color: #cfd8c0;      /* нейтраль — дымчато-белый; свой/чужой/блокировка перекрашивают заливку */
+        --cl-text: #dfe7cd;       /* цвет текста: свой/чужой — дымчатый, спор — янтарный */
+        --cap-lock: 0;            /* 0 — идёт захват, 1 — точка взята; значение пишет ui.js каждый кадр */
         display: flex;
         align-items: center;
         justify-content: center;
-        opacity: 0;
-        transform: translateY(6px);
-        transition: opacity 0.3s, transform 0.3s;
+        /* Появление — только смещением: плашка целиком выше маски (−102 % её собственной высоты) и не видна
+           ни одним пикселем. Уезжает тем же путём обратно, вспышки и остатка нет. */
+        transform: translateY(-102%);
+        transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+        will-change: transform;
       }
-      #captureBar.show { opacity: 1; transform: translateY(0); }
+      #captureBar.show { transform: translateY(0); }
       #captureBar.ally { --cl-color: #8fc95a; }
       #captureBar.enemy { --cl-color: #d2503c; }
-      #captureBar.contested { --cl-color: var(--hud-amber); }
+      #captureBar.contested { --cl-color: var(--hud-amber); --cl-text: var(--hud-amber); }
       /* Фиксированная ширина: плашка не «дышит» при смене текста (0 %, 45 %, ЗАХВАЧЕНА, БЛОКИРОВКА).
          Меняется только ширина заливки #captureFill (в процентах), сама плашка — монолит 260 px. */
       #captureStatus {
@@ -360,8 +378,10 @@
         letter-spacing: 0.14em;
         white-space: nowrap;
         text-align: center;
-        color: #dfe7cd;
-        transition: color 0.25s, background-color 0.25s;
+        /* Цвет — производная от --cap-lock: при захвате дымчатый/янтарный, при взятии плавно уходит в тёмный.
+           Отдельного transition у цвета нет: параметр уже сглажен в JS, двойного сглаживания быть не должно. */
+        color: color-mix(in srgb, var(--cl-text) calc((1 - var(--cap-lock, 0)) * 100%), #10130d calc(var(--cap-lock, 0) * 100%));
+        transition: background-color 0.25s;
       }
       /* Заливка прогресса: слева направо, полупрозрачная, чтобы текст оставался читаемым. */
       #captureFill {
@@ -371,21 +391,32 @@
         bottom: 0;
         width: 0;
         background-color: var(--cl-color);
-        opacity: 0.42;
-        /* ширину пишет ui.js каждый кадр (значение и так сглажено логикой захвата) — transition только для цвета */
-        transition: background-color 0.3s, opacity 0.25s;
+        /* Плотность заливки — производная от --cap-lock (0.42 → 1.0); собственный transition прозрачности убран,
+           потому что параметр уже сглажен в JS. Transition остался только для цвета стороны. */
+        opacity: calc(0.42 + 0.58 * var(--cap-lock, 0));
+        transition: background-color 0.3s;
       }
       #captureText {
         position: relative;
         z-index: 1;
-        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+        /* Текст перекидывается в середине пути, когда его не видно: 1 на концах, 0 при --cap-lock = 0.5. */
+        opacity: calc(abs(var(--cap-lock, 0) * 2 - 1));
+        /* Тень гаснет вместе с остальным финалом, а не отдельным transition. */
+        text-shadow: 0 1px 2px rgba(0, 0, 0, calc(0.75 * (1 - var(--cap-lock, 0))));
       }
-      #captureBar.contested #captureStatus { color: var(--hud-amber); }
-      /* 100 %: плотная заливка + короткая подтверждающая вспышка */
-      #captureBar.locked #captureFill { opacity: 1; }
-      #captureBar.locked #captureStatus { color: #10130d; }
-      #captureBar.locked #captureText { text-shadow: none; }
-      #captureBar.flash #captureStatus { animation: capFlash 0.55s ease-out 1; }
+      /* Бегущий блик вместо прежней вспышки (самой вспышки и её каскада в файле не было — теперь не нужен и класс). Полоса едет по плате
+         вместе с --cap-lock, а её слой виден только в середине перехода: на обоих концах ровно нулевой. */
+      #captureStatus::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        z-index: 2;
+        pointer-events: none;
+        background-image: linear-gradient(95deg, transparent 42%, rgba(255, 255, 255, 0.35) 50%, transparent 58%);
+        background-size: 200% 100%;
+        background-position: calc(var(--cap-lock, 0) * 140% - 40%) 0;
+        opacity: calc(var(--cap-lock, 0) * (1 - var(--cap-lock, 0)) * 4);
+      }
     </style>
   </head>
   <body>
@@ -465,9 +496,13 @@
           <span id="barEnemyValue" class="mh-num">0</span>
         </div>
       </div>
-      <!-- Индикатор захвата: одна монолитная плашка фиксированной ширины, прогресс — внутренняя заливка -->
-      <div id="captureBar">
-        <div id="captureStatus"><div id="captureFill"></div><span id="captureText">ТОЧКА A · 0%</span></div>
+      <!-- Индикатор захвата: одна монолитная плашка фиксированной ширины, прогресс — внутренняя заливка.
+           Плашка лежит в маске #captureReveal высотой ровно по ней: в покое она целиком выше маски и выезжает
+           из-под панели вниз (класс .show переключает ui.js, как раньше). -->
+      <div id="captureReveal">
+        <div id="captureBar">
+          <div id="captureStatus"><div id="captureFill"></div><span id="captureText">ТОЧКА A · 0%</span></div>
+        </div>
       </div>
     </div>
 

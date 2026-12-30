@@ -71,8 +71,11 @@ export const HUD_CONFIG = {
   reticleCenterGap: 18, // px — пустое место вокруг центра на горизонтальной оси (не закрывает цель)
   reticleChevron: { halfWidth: 10, height: 9 }, // px — размеры шеврона «^» (вершина в центре экрана)
 
-  // режим «Захват точки»: порог, начиная с которого точка считается захваченной (для фиксации скоб и вспышки)
+  // режим «Захват точки»: порог, начиная с которого точка считается захваченной
   captureLockedAt: 0.999,
+  // 1/с — сглаживание финала плашки захвата (--cap-lock): 0 → 1 при взятии и обратно при отборе.
+  // Одна и та же резкость на весь финал: заливка, цвет и тень текста, его прозрачность и блик — производные от неё.
+  captureLockSharpness: 4.5,
 };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -217,7 +220,7 @@ export class Hud {
     this.updateReloadRing();
     this.updateScope();
     this.updateTactical();
-    if (modeState) this.updateMode(modeState);
+    if (modeState) this.updateMode(modeState, dt);
     this.updateGunMarker(dt);
   }
 
@@ -397,18 +400,24 @@ export class Hud {
       console.warn('[HUD] нет узлов терминала режима:', absent.join(', '), '— индикатор захвата отключён, остальной интерфейс работает');
       return;
     }
-    // Вспышка подтверждения захвата — одноразовая: снимаем класс по окончании анимации, чтобы её можно
-    // было перезапустить следующим захватом (сам перезапуск — force-reflow в updateMode).
-    this.elCaptureBar?.addEventListener('animationend', () => this.elCaptureBar?.classList.remove('flash'));
+    // Одноразовой вспышки с принудительным reflow больше нет: финал плашки ведёт один сглаженный параметр
+    // --cap-lock, а бегущий блик — его производная в CSS. Слушатель animationend поэтому не нужен.
     this.pointEls = []; // иконки точек под таймером: {root, fill, letter, owner, fillPct, label}
     this.modeCache = {
       shown: false, timer: '', ally: -1, enemy: -1, allyPts: -1, enemyPts: -1,
       barShown: false, cap: -1, locked: false, side: '', contested: false, status: '',
+      capLock: 0, // 0…1 — сглаженный финал плашки (пишется в CSS-переменную --cap-lock)
+      capLockCss: -1, // последнее записанное в CSS значение (пишем только при изменении > 0.001)
+      lockShown: false, // какое состояние сейчас показывает текст: false — проценты, true — «ЗАХВАЧЕНА»
     };
   }
 
-  /** Обновляет терминал по срезу GameMode.getState(): {timeLeft, allyScore, enemyScore, allyMax, enemyMax, point | points}. */
-  updateMode(st) {
+  /**
+   * Обновляет терминал по срезу GameMode.getState(): {timeLeft, allyScore, enemyScore, allyMax, enemyMax, point | points}.
+   * @param {object} st — срез состояния режима
+   * @param {number} [dt] — секунды с прошлого кадра; нужен для сглаживания финала плашки захвата
+   */
+  updateMode(st, dt = 1 / 60) {
     if (!this.modeHud) return; // терминала режима нет (см. buildModeHud) — остальной HUD работает как обычно
     const m = this.modeCache;
     if (!m.shown) {
@@ -472,10 +481,20 @@ export class Hud {
     const mine = points.find((p) => p.playerInZone);
     if (!!mine !== m.barShown) {
       m.barShown = !!mine;
-      this.elCaptureBar?.classList.toggle('show', !!mine); // opacity + translateY (CSS)
+      this.elCaptureBar?.classList.toggle('show', !!mine); // выезд из-под панели: transform в маске (CSS)
+      if (mine) {
+        // Плашка выезжает из-под панели (0.38 с): состояние финала выставляем МОЛЧА по текущему значению, чтобы
+        // при заезде на уже взятую точку не проигрывалось «взятие» с нуля.
+        const v0 = clamp(Math.abs(mine.value), 0, 1);
+        const locked0 = v0 >= HUD_CONFIG.captureLockedAt;
+        m.capLock = locked0 ? 1 : 0;
+        m.lockShown = locked0;
+        m.capLockCss = -1; // заставит записать --cap-lock в этом же кадре
+        m.status = '';
+      }
     }
     if (mine) {
-      // Прогресс |value| заливает плашку слева направо (ширина #captureFill), на 100 % — фиксация и вспышка.
+      // Прогресс |value| заливает плашку слева направо (ширина #captureFill), на 100 % — плавный финал.
       const v = clamp(Math.abs(mine.value), 0, 1);
       const locked = v >= HUD_CONFIG.captureLockedAt;
       const side = mine.value > 0 ? 'ally' : mine.value < 0 ? 'enemy' : '';
@@ -487,13 +506,7 @@ export class Hud {
       }
       if (locked !== m.locked) {
         m.locked = locked;
-        bar?.classList.toggle('locked', locked); // плашка «ТОЧКА A ЗАХВАЧЕНА», рамка панели — по цвету стороны
-        if (locked && bar) {
-          // Вспышку перезапускаем принудительно: снимаем класс, форсируем reflow, возвращаем обратно.
-          bar.classList.remove('flash');
-          void bar.offsetWidth;
-          bar.classList.add('flash');
-        }
+        bar?.classList.toggle('locked', locked); // только семантика: всем видом финала управляет --cap-lock
       }
       if (side !== m.side) {
         m.side = side;
@@ -502,17 +515,39 @@ export class Hud {
       }
       if (!!mine.contested !== m.contested) {
         m.contested = !!mine.contested;
-        bar?.classList.toggle('contested', m.contested); // скобы и статус — янтарным
+        bar?.classList.toggle('contested', m.contested); // заливка и текст — янтарным
       }
 
-      // Компактный статус между скобами: «ТОЧКА A · 45%», при блокировке — «· БЛОКИРОВКА», на 100 % — плашка.
+      // Один ведомый параметр финала: damp 0 → 1 при взятии точки и 1 → 0 при отборе. Никаких классов-рубильников.
+      m.capLock = damp(m.capLock, locked ? 1 : 0, HUD_CONFIG.captureLockSharpness, dt);
+      // Текст перекидывается ровно в середине пути — там, где его прозрачность по CSS равна нулю. Сравниваем не
+      // с 0.5 напрямую, а с СЕРЕДИНОЙ между текущим и следующим кадром (следующий предсказывает тот же damp):
+      // так чередование кадров не может «промахнуться» мимо середины, и подмена строки всегда попадает в кадр
+      // с прозрачностью |2·capLock − 1| < 0.04. Середина — одна и та же в обе стороны, отбор идёт тем же путём.
+      const halfStep = (((locked ? 1 : 0) - m.capLock) * (1 - Math.exp(-HUD_CONFIG.captureLockSharpness * dt))) / 2;
+      if ((m.capLock + halfStep >= 0.5) !== m.lockShown) {
+        m.lockShown = m.capLock + halfStep >= 0.5;
+        m.status = ''; // строка ниже пересчитается по m.lockShown и впишется в ещё невидимый текст
+      }
+
+      // CSS-переменная на плашку: только при изменении больше 0.001 (лишних записей в стиль каждый кадр нет).
+      const lockCss = Math.round(m.capLock * 1000) / 1000;
+      if (Math.abs(lockCss - m.capLockCss) > 0.001) {
+        m.capLockCss = lockCss;
+        bar?.style.setProperty('--cap-lock', lockCss.toFixed(3));
+      }
+
+      // Компактный статус: «ТОЧКА A · 45%», при блокировке — «· БЛОКИРОВКА», при взятии — «ЗАХВАЧЕНА».
+      // Ветку выбирает m.lockShown (а не сырое v), поэтому строка меняется только на середине перехода.
       const label = mine.label || 'A';
-      const status = locked
+      const status = m.lockShown
         ? `ТОЧКА ${label} ЗАХВАЧЕНА`
         : mine.contested
           ? `ТОЧКА ${label} · БЛОКИРОВКА`
           : `ТОЧКА ${label} · ${Math.round(v * 100)}%`;
-      if (status !== m.status) {
+      // Пока переход в сторону взятия идёт (класс уже locked, а текст ещё показывает проценты), строку не трогаем:
+      // иначе на полкадра мелькнуло бы «· 100%» прямо перед «ЗАХВАЧЕНА».
+      if (status !== m.status && locked === m.lockShown) {
         m.status = status;
         if (this.elCaptureText) this.elCaptureText.textContent = status;
       }
