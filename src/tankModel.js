@@ -8,7 +8,7 @@
 //   rootTankGroup           положение (x, y — высота рельефа, z), курс и наклон по рельефу (tank.js, порядок 'YXZ'); низ гусениц в его Y = 0
 //   ├── tracksAndWheelsGroup  ШАССИ: гусеницы, колёса, крылья и бортовые экраны. НЕ наклоняется: всегда стоит на земле
 //   │   ├── TrackLeft / TrackRight   (сплошная лента, 5 опорных катков, ведущее и направляющее колёса, 3 ролика)
-//   │   └── Fender / SideSkirt       (крылья и экраны жёстко связаны с гусеницами, поэтому при крене корпуса не врезаются в них)
+//   │   └── Fender                  (плоские полки-крылья над гусеницами; на крен корпуса не реагируют)
 //   └── hullGroup             корпус; качается на подвеске при разгоне/торможении вокруг точки на земле (Y = 0) — внутри шасси
 //       └── turretGroup       вращение башни вокруг Y
 //           ├── Sight         оптика наводчика (точка, в которую переезжает камера снайперского прицела)
@@ -70,7 +70,6 @@ const TRACK_TOP = TOP_INNER_Y + PLATE_T; // самая верхняя точка
 const ROLLER_R = 0.115; // поддерживающие ролики верхней ветки
 const ROLLER_U = [-0.81, 0, 0.81]; // их положение вдоль танка (u: «вперёд» положительно)
 const ROLLER_Y = TOP_INNER_Y - ROLLER_R - BELT_GAP; // ролик подпирает верхнюю ветку снизу
-const AXLE_R = 0.045; // радиус осей колёс (они уходят в борт корпуса)
 
 // ── корпус ──
 const BELLY = 0.42; // высота днища над землёй (клиренс)
@@ -82,7 +81,6 @@ const FENDER_UNDERLAP = 0.06; // на сколько внутренний кра
 // и при крене до 3° борт сдвигается у крыла на ≈ 4 см — запас 6 см не даёт щели между ними
 const FENDER_BOTTOM = TRACK_TOP + FENDER_GAP;
 const FENDER_Y = FENDER_BOTTOM + FENDER_T / 2; // высота середины крыла
-const RING_R = HULL_W * 0.35; // радиус опорного кольца башни
 const RING_H = 0.05;
 const RING_TOP = DECK + RING_H; // башня вращается ВЫШЕ всех деталей палубы
 
@@ -104,7 +102,6 @@ const NOSE_F = HULL_L / 2; // 2.10 — крайняя передняя точк�
 const GLACIS_BOT_F = 1.85; // нижняя кромка верхнего лобового листа (стык с нижним носовым листом)
 const GLACIS_BOT_Y = 1.0; // её высота
 const GLACIS_TOP_F = 0.95; // верхняя кромка верхнего лобового листа = начало палубы
-const SKIRT_OFFSET = 0.012; // внешний край крыла вынесен за гусеницу на 12 мм: при крене корпуса её верх не режет полку
 
 // ── корма ──
 // Наклонный кормовой лист замыкается между предпоследним сечением (кромка палубы) и последним (низ листа).
@@ -114,8 +111,6 @@ const TAIL_Z_OUT = HULL_L / 2 - 0.03; // 2.07 — низ наклонного к
 const TAIL_Y_TOP = DECK; // 1.42 — верх кормового листа
 const TAIL_Y_BOT = BELLY + 0.3; // 0.72 — низ кормового листа (кромка «рубленого» торца)
 const TAIL_ANG = Math.atan2(TAIL_Z_OUT - TAIL_Z_IN, TAIL_Y_TOP - TAIL_Y_BOT); // наклон листа от вертикали ≈ 11°
-const TAIL_NY = Math.sin(TAIL_ANG); // нормаль листа (наружу-вверх)
-const TAIL_NZ = Math.cos(TAIL_ANG);
 /** z кормового листа на высоте y (лист наклонён между z = TAIL_Z_IN и z = TAIL_Z_OUT). */
 const tailZAt = (y) => TAIL_Z_IN + (TAIL_Z_OUT - TAIL_Z_IN) * (TAIL_Y_TOP - y) / (TAIL_Y_TOP - TAIL_Y_BOT);
 
@@ -127,30 +122,6 @@ export const MODEL = {
 };
 
 /** @typedef {{root: THREE.Object3D, body: THREE.Object3D, turret: THREE.Object3D, gun: THREE.Object3D,
- *   muzzle: THREE.Object3D, updateTracks?: (l: number, r: number, dt: number) => void,
- *   setRecoil?: (m: number) => void, isPlaceholder: boolean}} TankRig */
-
-// ═════════════════════════════ 3. ГЕОМЕТРИЧЕСКИЕ ПОМОЩНИКИ ═════════════════════════════
-
-/** Боковой профиль (x — вперёд, y — вверх) выдавливается поперёк танка на width. Центрирован по X. */
-function extrudeSideProfile(points, width) {
-  const shape = new THREE.Shape(points.map(([x, y]) => new THREE.Vector2(x, y)));
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: width, bevelEnabled: false });
-  geo.rotateY(Math.PI / 2); // профиль-x → −Z (вперёд), глубина → +X
-  geo.translate(-width / 2, 0, 0);
-  return geo;
-}
-
-/** Контур вида сверху (x — вправо, y — вперёд) выдавливается вверх со скошенными кромками. Низ — на y = 0. */
-function extrudePlan(points, height, bevel) {
-  const shape = new THREE.Shape(points.map(([x, f]) => new THREE.Vector2(x, f)));
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: height, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 2,
-  });
-  geo.rotateX(-Math.PI / 2); // контур-вперёд → −Z, глубина → вверх
-  geo.translate(0, bevel, 0);
-  return geo;
-}
 
 /** Цилиндр вдоль оси Z: начинается в z = 0 и идёт «вперёд» (в −Z). rTop — радиус дальнего конца. */
 function cylinderAlongForward(rTop, rBottom, length, segments = 14) {
@@ -163,17 +134,6 @@ function cylinderAlongForward(rTop, rBottom, length, segments = 14) {
 /** Цилиндр с осью вдоль X (колёса). */
 function cylinderAlongX(rTop, rBottom, width, segments = 20) {
   return new THREE.CylinderGeometry(rTop, rBottom, width, segments).rotateZ(Math.PI / 2);
-}
-
-/** Отрезок-цилиндр между двумя точками (трос по борту). Геометрия в мировых координатах модели. */
-function tubeBetween(a, b, r, segments = 8) {
-  const dir = new THREE.Vector3().subVectors(b, a);
-  const len = dir.length();
-  const geo = new THREE.CylinderGeometry(r, r, len, segments);
-  geo.translate(0, len / 2, 0);
-  geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()));
-  geo.translate(a.x, a.y, a.z);
-  return geo;
 }
 
 function standardMat(color, extra = {}) {
@@ -190,6 +150,7 @@ function mesh(geo, mat, x = 0, y = 0, z = 0, name = '') {
 function box(w, h, d, mat, x, y, z, name = '') {
   return mesh(new THREE.BoxGeometry(w, h, d), mat, x, y, z, name);
 }
+
 
 // ═════════════════════════════ 4. КОНТУР ГУСЕНИЦЫ ═════════════════════════════
 
@@ -358,24 +319,22 @@ function buildBeltGeometry() {
   return geo;
 }
 
-/**
- * Процедурные текстуры стальной ленты (Canvas): цвет (map) и рельеф (bumpMap).
- * Один период текстуры — ДВА трака вдоль ленты (≈ 0.44 м); ширина текстуры — поперёк ленты (0.6 м).
- * Ось V текстуры идёт ВДОЛЬ ленты: на всю ленту её повторяет texture.repeat = (1, TILE_COUNT), а движение гусеницы —
- * это сдвиг texture.offset.y (см. createTrack.update).
- * Трак: тёмная шлифованная стальная плита, глубокий шов между траками, яркий поперечный грунтозацеп во всю ширину
- * (светлая кромка сверху, тень снизу) и пальцы-заклёпки по краям. Соседние траки чуть разного тона.
- * Карта рельефа: шов — впадина, грунтозацеп и пальцы — выступы (даёт блики и тени на гранях).
- */
 /** Прямоугольник со скруглёнными углами (старые браузеры без ctx.roundRect рисуют обычный прямоугольник). */
 function rr(ctx, x, y, w, h, r) {
   if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
   else ctx.rect(x, y, w, h);
 }
 
+/**
+ * Процедурные текстуры стальной ленты (Canvas): цвет (map) и рельеф (bumpMap).
+ * Один период текстуры — ДВА трака вдоль ленты (≈ 0.44 м); ширина текстуры — поперёк ленты (0.6 м).
+ * Ось V идёт ВДОЛЬ ленты (повтор задаёт texture.repeat = (1, TILE_COUNT), движение — сдвиг texture.offset.y),
+ * ось U — поперёк. Рисунок сознательно простой, но КОНТРАСТНЫЙ: глухой тёмный шов между траками, светлая
+ * верхняя грань трака, поперечный грунтозацеп и одна непрерывная направляющая полоса по центру ленты.
+ */
 function makeBeltTextures() {
   const W = 256; // поперёк ленты
-  const LINK = 96; // высота одного трака в пикселях текстуры
+  const LINK = 96; // высота одного трака в пикселях
   const H = LINK * 2; // период: два трака
   const mk = () => {
     const c = document.createElement('canvas');
@@ -389,92 +348,90 @@ function makeBeltTextures() {
   const hx = heightCanvas.getContext('2d');
   const rnd = mulberry32(2024);
 
-  hx.fillStyle = '#767676'; // средний уровень рельефа — плита
+  hx.fillStyle = '#7a7a7a'; // средний уровень рельефа — плита
   hx.fillRect(0, 0, W, H);
 
   for (let j = 0; j < 2; j++) {
     const y0 = j * LINK;
     const light = j === 0;
 
-    // плита трака: тёмная сталь с лёгким градиентом вдоль трака
+    // плита трака: тёмная сталь, у соседних траков тон отличается — видно, что траки разные
     const g = cx.createLinearGradient(0, y0, 0, y0 + LINK);
-    g.addColorStop(0, light ? '#3c3e37' : '#32342e');
-    g.addColorStop(1, light ? '#2b2d28' : '#232521');
+    g.addColorStop(0, light ? '#43463d' : '#353831');
+    g.addColorStop(1, light ? '#2a2c26' : '#1f211c');
     cx.fillStyle = g;
     cx.fillRect(0, y0, W, LINK);
 
-    // шов между траками (глубокая тёмная щель) и светлая фаска плиты под ним
-    cx.fillStyle = '#0b0c0a';
-    cx.fillRect(0, y0, W, 9);
-    cx.fillStyle = 'rgba(150,154,140,0.35)';
-    cx.fillRect(0, y0 + 9, W, 2);
+    // шов между траками: узкая чёрная щель + яркая фаска верхней грани трака (главный контраст рисунка)
+    cx.fillStyle = '#050604';
+    cx.fillRect(0, y0, W, 8);
+    cx.fillStyle = light ? 'rgba(205,210,192,0.75)' : 'rgba(176,181,164,0.6)';
+    cx.fillRect(0, y0 + 8, W, 3);
+    cx.fillStyle = 'rgba(0,0,0,0.42)'; // тень под фаской
+    cx.fillRect(0, y0 + 11, W, 4);
     hx.fillStyle = '#000000';
-    hx.fillRect(0, y0, W, 9);
+    hx.fillRect(0, y0, W, 8);
+    hx.fillStyle = '#ffffff'; // фаска — гребень
+    hx.fillRect(0, y0 + 8, W, 3);
 
-    // поперечный грунтозацеп: яркая полоса во всю ширину с закруглёнными торцами
-    const by = y0 + 36;
-    const bh = 30;
+    // поперечный грунтозацеп во всю ширину: светлая верхняя кромка, тень снизу
+    const by = y0 + 40;
+    const bh = 26;
     const bar = cx.createLinearGradient(0, by, 0, by + bh);
-    bar.addColorStop(0, light ? '#b3b7a8' : '#9a9e90'); // светлая кромка сверху
-    bar.addColorStop(0.28, light ? '#8f9386' : '#7a7e72');
-    bar.addColorStop(0.8, light ? '#62665b' : '#52564d');
-    bar.addColorStop(1, '#2f312c'); // тень снизу
+    bar.addColorStop(0, light ? '#b9bdac' : '#a2a696');
+    bar.addColorStop(0.3, light ? '#8d9184' : '#7b7f72');
+    bar.addColorStop(1, '#262822');
     cx.fillStyle = bar;
     cx.beginPath();
-    rr(cx, 7, by, W - 14, bh, 6);
+    rr(cx, 10, by, W - 20, bh, 5);
     cx.fill();
-    cx.fillStyle = 'rgba(0,0,0,0.35)'; // торцы полосы темнее — объём
-    cx.fillRect(7, by + 2, 5, bh - 4);
-    cx.fillRect(W - 12, by + 2, 5, bh - 4);
     const hb = hx.createLinearGradient(0, by, 0, by + bh);
-    hb.addColorStop(0, '#d8d8d8');
-    hb.addColorStop(0.3, '#ffffff');
-    hb.addColorStop(0.75, '#ffffff');
-    hb.addColorStop(1, '#a0a0a0');
+    hb.addColorStop(0, '#ffffff');
+    hb.addColorStop(0.55, '#f0f0f0');
+    hb.addColorStop(1, '#9a9a9a');
     hx.fillStyle = hb;
     hx.beginPath();
-    rr(hx, 7, by, W - 14, bh, 6);
+    rr(hx, 10, by, W - 20, bh, 5);
     hx.fill();
-
-    // пальцы-заклёпки у краёв ленты на уровне шва
-    for (const px of [24, W - 24]) {
-      const py = y0 + 22;
-      const pg = cx.createRadialGradient(px - 2, py - 2, 1, px, py, 9);
-      pg.addColorStop(0, '#c9ccbe');
-      pg.addColorStop(0.55, '#84887b');
-      pg.addColorStop(1, '#2a2c27');
-      cx.fillStyle = pg;
-      cx.beginPath();
-      cx.arc(px, py, 9, 0, Math.PI * 2);
-      cx.fill();
-      const ph = hx.createRadialGradient(px, py, 1, px, py, 9);
-      ph.addColorStop(0, '#ffffff');
-      ph.addColorStop(1, '#8a8a8a');
-      hx.fillStyle = ph;
-      hx.beginPath();
-      hx.arc(px, py, 9, 0, Math.PI * 2);
-      hx.fill();
-    }
   }
 
-  // зернистость металла и царапины вдоль ленты (чтобы сталь не выглядела пластиком)
-  for (let i = 0; i < 4200; i++) {
+  // НАПРАВЛЯЮЩАЯ ПОЛОСА по центру ленты: непрерывный гребень через оба трака, с тёмными кромками и бликом.
+  {
+    const bw = 34;
+    const x0 = W / 2 - bw / 2;
+    const gb = cx.createLinearGradient(x0, 0, x0 + bw, 0);
+    gb.addColorStop(0, '#191b16');
+    gb.addColorStop(0.18, '#5c6154');
+    gb.addColorStop(0.45, '#83887a');
+    gb.addColorStop(0.62, '#5c6154');
+    gb.addColorStop(1, '#191b16');
+    cx.fillStyle = gb;
+    cx.fillRect(x0, 0, bw, H);
+    const gh = hx.createLinearGradient(x0, 0, x0 + bw, 0);
+    gh.addColorStop(0, '#101010');
+    gh.addColorStop(0.3, '#ffffff');
+    gh.addColorStop(0.7, '#ffffff');
+    gh.addColorStop(1, '#101010');
+    hx.fillStyle = gh;
+    hx.fillRect(x0, 0, bw, H);
+  }
+
+  // зернистость металла (чтобы сталь не выглядела пластиком) — теперь только по цвету, рельеф чистый
+  for (let i = 0; i < 3600; i++) {
     const x = rnd() * W;
     const y = rnd() * H;
     const dark = rnd() < 0.55;
-    cx.fillStyle = dark ? `rgba(0,0,0,${0.06 + rnd() * 0.12})` : `rgba(255,255,255,${0.03 + rnd() * 0.07})`;
+    cx.fillStyle = dark ? `rgba(0,0,0,${0.08 + rnd() * 0.14})` : `rgba(255,255,255,${0.04 + rnd() * 0.09})`;
     cx.fillRect(x, y, 1 + rnd() * 2.5, 1 + rnd() * 1.5);
-    hx.fillStyle = dark ? `rgba(0,0,0,${0.05 + rnd() * 0.1})` : `rgba(255,255,255,${0.04 + rnd() * 0.08})`;
-    hx.fillRect(x, y, 1 + rnd() * 2, 1);
   }
   cx.lineWidth = 1;
-  for (let i = 0; i < 46; i++) {
+  for (let i = 0; i < 40; i++) {
     const y = rnd() * H;
     const x = rnd() * W;
-    cx.strokeStyle = `rgba(210,214,200,${0.04 + rnd() * 0.07})`;
+    cx.strokeStyle = `rgba(215,219,203,${0.05 + rnd() * 0.08})`;
     cx.beginPath();
     cx.moveTo(x, y);
-    cx.lineTo(x + 18 + rnd() * 70, y + (rnd() - 0.5) * 2);
+    cx.lineTo(x + 16 + rnd() * 60, y + (rnd() - 0.5) * 2);
     cx.stroke();
   }
 
@@ -490,94 +447,115 @@ function makeBeltTextures() {
 
 // ═════════════════════════════ 6. КОЛЁСА ═════════════════════════════
 
+/** Тело вращения вокруг горизонтальной оси X: profile — пары [радиус, смещение вдоль оси]. */
+function latheAlongX(profile, segments = 28) {
+  const geo = new THREE.LatheGeometry(profile.map(([r, a]) => new THREE.Vector2(Math.max(0, r), a)), segments);
+  geo.rotateZ(-Math.PI / 2); // +Y → +X
+  ensureOutward(geo); // закрытый профиль → все нормали наружу, как бы ни был обойдён контур
+  return geo;
+}
+
 /**
- * Двухсоставное колесо: (1) тёмный резиновый бандаж и (2) светлая ступица — стальной диск с выступающим
- * бобышкой и шестигранным колпаком. Шестигранник — единственная деталь, по которой видно вращение (без точек и спиц).
- * outward = ±1: в какую сторону от танка смотрит внешняя сторона (+1 правый борт, −1 левый).
+ * Колесо-«тарелка»: интерес даёт геометрия и свет, а не наклейки.
+ *   1) обод — кольцо на полтона светлее диска (закрытое сечение, без дыр);
+ *   2) диск — плоская тарелка, утопленная в обод на 5.5 см (вдавленный диск), в тон корпуса;
+ *   3) ступица — средний тон семейства, выступает из тарелки;
+ *   4) углубления — тёмные вдавленные диски в приподнятом кольце (кольцо ловит свет, диск проваливается в тень).
+ * У катков углублений 5, у ведущего колеса — 6 на ступице, у направляющего и роликов — нет.
+ * outward = ±1: какая сторона колеса смотрит наружу от танка.
  */
-function createWheel({ r, w, outward, hubR, kind = 'road' }, mats) {
+function createWheel({ r, w, outward, kind = 'road', hubR = 0.09, dimples = 0 }, mats) {
   const g = new THREE.Group();
   const o = outward;
-  if (kind === 'sprocket') {
-    // ведущее колесо: тёмный гладкий венец (без зубьев) вместо резинового бандажа — визуально отличается от катков
-    g.add(mesh(mergeGeometries([
-      cylinderAlongX(r, r, w, 28),
-      cylinderAlongX(r + 0.014, r + 0.014, w * 0.44, 28), // буртик венца
-    ]), mats.sprocket, 0, 0, 0, 'Tyre'));
-  } else {
-    g.add(mesh(cylinderAlongX(r, r, w, 28), mats.tyre, 0, 0, 0, 'Tyre'));
-  }
+  const faceX = o * (w / 2); // внешняя плоскость обода
+  const dishX = o * (w / 2 - 0.055); // тарелка утоплена в обод
+  const seg = kind === 'roller' ? 20 : 28;
 
-  const discW = w + 0.04; // диск шире бандажа: по 2 см выступает с каждой стороны
-  const discR = r * 0.74;
-  // диск — тёмный, в цвет корпуса: раньше светлые диски читались игрушечными «монетами»
-  g.add(mesh(cylinderAlongX(discR, discR, discW, 24), mats.hubDisc, 0, 0, 0, 'Hub'));
-  // светлым остаётся только ступица: бобышка + шестигранный колпак (и болты у ведущего колеса)
-  const cap = [
-    cylinderAlongX(hubR, hubR, 0.09, 16).translate(o * (discW / 2 + 0.01), 0, 0),
-    cylinderAlongX(hubR * 0.5, hubR * 0.5, 0.04, 6).translate(o * (discW / 2 + 0.065), 0, 0),
-  ];
-  if (kind === 'sprocket') {
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      cap.push(cylinderAlongX(0.016, 0.016, 0.028, 6)
-        .translate(o * (discW / 2 + 0.02), Math.cos(a) * hubR * 1.5, Math.sin(a) * hubR * 1.5));
+  // 1. обод (закрытое кольцо: снаружи фаска, изнутри — стенка тарелки)
+  const rimIn = kind === 'roller' ? 0.62 : 0.64;
+  g.add(mesh(latheAlongX([
+    [r * rimIn, -w / 2], [r * 0.97, -w / 2 + 0.012], [r, -w / 2 + 0.03],
+    [r, w / 2 - 0.03], [r * 0.97, w / 2 - 0.012], [r * rimIn, w / 2],
+  ], seg), mats.rim, 0, 0, 0, 'WheelRim'));
+
+  // 2. тарелка: плоский диск, утопленный в обод
+  const dishR = r * 0.66; // тарелка заходит под обод — щели между ними нет
+  g.add(mesh(latheAlongX([
+    [0, dishX], [dishR, dishX], [dishR, dishX - o * 0.05], [0, dishX - o * 0.05],
+  ], seg), mats.disc, 0, 0, 0, 'WheelDisc'));
+
+  // 3. ступица
+  g.add(mesh(latheAlongX([
+    [0, dishX + o * 0.05], [hubR, dishX + o * 0.05], [hubR, dishX - o * 0.05], [0, dishX - o * 0.05],
+  ], 18), mats.hub, 0, 0, 0, 'WheelHub'));
+
+  // 4. углубления: приподнятое кольцо + тёмный диск внутри (по кругу на лицевой стороне)
+  if (dimples > 0) {
+    const ringR = dishR * (kind === 'sprocket' ? 0.72 : 0.64);
+    const holeR = kind === 'sprocket' ? 0.048 : 0.045;
+    const rings = [];
+    const holes = [];
+    for (let i = 0; i < dimples; i++) {
+      const a = (i / dimples) * Math.PI * 2 + Math.PI / 2;
+      const y = Math.cos(a) * ringR;
+      const z = Math.sin(a) * ringR;
+      rings.push(new THREE.RingGeometry(holeR * 0.82, holeR * 1.35, 14)
+        .rotateY(o > 0 ? Math.PI / 2 : -Math.PI / 2)
+        .translate(dishX + o * 0.014, y, z));
+      holes.push(new THREE.CylinderGeometry(holeR * 0.86, holeR * 0.86, 0.012, 14)
+        .rotateZ(Math.PI / 2)
+        .translate(dishX + o * 0.004, y, z));
     }
+    g.add(mesh(mergeGeometries(rings), mats.rim, 0, 0, 0, 'WheelBores'));
+    g.add(mesh(mergeGeometries(holes), mats.recess, 0, 0, 0, 'WheelHoles'));
   }
-  g.add(mesh(mergeGeometries(cap), mats.hub, 0, 0, 0, 'HubCap'));
   return g;
 }
 
 // ═════════════════════════════ 7. ГУСЕНИЦА ═════════════════════════════
 
 /**
- * Одна гусеница: сплошная лента, 5 опорных катков, направляющее колесо СПЕРЕДИ, ведущее СЗАДИ (оба приподняты),
- * 3 верхних ролика и оси колёс (одним мешем). Пространство между катками открыто: виден борт корпуса.
- * Скорость приходит от логики: при развороте на месте левая и правая идут в разные стороны.
+ * Одна гусеница: сплошная лента (один меш), 5 опорных катков, направляющее колесо СПЕРЕДИ, ведущее СЗАДИ
+ * (оба приподняты) и 3 верхних ролика. Силуэт гладкий — без зубьев, осей и мелких деталей.
+ * Пространство между катками открыто: виден борт корпуса.
  */
 function createTrack(side, mats, beltTextures) {
   const group = new THREE.Group();
   group.name = side < 0 ? 'TrackLeft' : 'TrackRight';
   group.position.set(side * TRACK_X, 0, 0);
 
-  // Лента: свой материал и свои копии текстур (у левой и правой гусеницы независимый сдвиг). Рисунок повторяется
-  // TILE_COUNT раз вдоль ленты (repeat по V); цвет и рельеф двигаются синхронно.
+  // Лента: свой материал и свои копии текстур (у левой и правой гусеницы независимый сдвиг).
   const tex = beltTextures.map.clone();
   const bump = beltTextures.bump.clone();
   for (const t of [tex, bump]) {
     t.needsUpdate = true;
     t.repeat.set(1, TILE_COUNT);
   }
-  const beltMat = new THREE.MeshStandardMaterial({ map: tex, bumpMap: bump, bumpScale: 2.4, roughness: 0.72, metalness: 0.25 });
+  const beltMat = new THREE.MeshStandardMaterial({ map: tex, bumpMap: bump, bumpScale: 3.2, roughness: 0.72, metalness: 0.25 });
   group.add(mesh(buildBeltGeometry(), beltMat, 0, 0, 0, 'TrackBelt'));
 
   const wheels = []; // всё, что вращается вместе с лентой
-  const axles = [];
-  const AXLE_L = TRACK_W / 2 + 0.06; // ось: от центра колеса до борта корпуса и на 6 см внутрь борта
   const add = (node, u, v, r) => {
     node.position.set(0, v, -u);
     group.add(node);
     wheels.push({ node, r });
-    axles.push(cylinderAlongX(AXLE_R, AXLE_R, AXLE_L, 10).translate(-side * AXLE_L / 2, v, -u)); // не вращается
   };
 
   for (const u of ROAD_U) {
-    add(createWheel({ r: ROAD_R, w: 0.3, outward: side, hubR: 0.075 }, mats), u, ROAD_Y, ROAD_R);
+    add(createWheel({ r: ROAD_R, w: 0.3, outward: side, kind: 'road', hubR: 0.085, dimples: 5 }, mats), u, ROAD_Y, ROAD_R);
   }
-  // направляющее — спереди (+u, то есть −Z), ведущее — сзади (−u, то есть +Z)
-  add(createWheel({ r: WHEEL_R, w: 0.3, outward: side, hubR: 0.11 }, mats), +END_U, END_Y, WHEEL_R);
-  // ведущее (заднее) — со своим тёмным венцом и ступицей с болтами
-  add(createWheel({ r: WHEEL_R, w: 0.3, outward: side, hubR: 0.125, kind: 'sprocket' }, mats), -END_U, END_Y, WHEEL_R);
-  for (const u of ROLLER_U) add(createWheel({ r: ROLLER_R, w: 0.22, outward: side, hubR: 0.05 }, mats), u, ROLLER_Y, ROLLER_R);
-  group.add(mesh(mergeGeometries(axles), mats.steel, 0, 0, 0, 'Axles'));
+  // направляющее — спереди (+u, то есть −Z), без углублений; ведущее — сзади, с шестью углублениями на ступице
+  add(createWheel({ r: WHEEL_R, w: 0.3, outward: side, kind: 'idler', hubR: 0.115 }, mats), +END_U, END_Y, WHEEL_R);
+  add(createWheel({ r: WHEEL_R, w: 0.3, outward: side, kind: 'sprocket', hubR: 0.13, dimples: 6 }, mats), -END_U, END_Y, WHEEL_R);
+  for (const u of ROLLER_U) {
+    add(createWheel({ r: ROLLER_R, w: 0.22, outward: side, kind: 'roller', hubR: 0.055 }, mats), u, ROLLER_Y, ROLLER_R);
+  }
 
   return {
     group,
     /** speed — линейная скорость гусеницы в единицах модели (м/с), + = вперёд. */
     update(speed, dt) {
-      // Рисунок едет вдоль ленты (ось V): сдвиг offset.y пропорционален скорости ЭТОЙ гусеницы; 1.0 = один период (TILE_LEN).
-      // Скорость > 0 — вперёд: верхняя ветка едет вперёд, нижняя назад. При развороте на месте скорости левой и правой
-      // гусеницы равны по модулю и противоположны по знаку — текстуры крутятся в разные стороны.
+      // Рисунок едет вдоль ленты (ось V): 1.0 = один период (TILE_LEN). Колёса крутятся на скорость/радиус.
       const off = (((tex.offset.y + (speed * dt) / TILE_LEN) % 1) + 1) % 1;
       tex.offset.y = off;
       bump.offset.y = off;
@@ -586,7 +564,7 @@ function createTrack(side, mats, beltTextures) {
   };
 }
 
-// ═════════════════════════════ 7½. ДЕТАЛИ ОРУДИЯ, БАШЕНКИ, ФАРЫ ═════════════════════════════
+// ═════════════════════════════ 7½. ОРУДИЕ ═════════════════════════════
 
 /** Тело вращения вдоль оси Z (вперёд = −Z): profile — пары [радиус, расстояние вдоль оси от z = 0 вперёд]. */
 function latheAlongForward(profile, segments = 18) {
@@ -627,68 +605,14 @@ function createMuzzleBrake(mats) {
   return g;
 }
 
-/**
- * Командирская башенка: основание-кольцо, низкий литой купол, кольцо люка с ручкой и смотровые щели
- * по кольцу. Локальный y = 0 — крыша башни.
- */
-function createCupola(mats) {
-  const g = new THREE.Group();
-  g.name = 'CupolaGroup';
-  const dome = latheY([[0.3, 0.0], [0.31, 0.03], [0.3, 0.07], [0.27, 0.105], [0.24, 0.13], [0.16, 0.145], [0.0, 0.15]], 28);
-  g.add(mesh(dome, mats.turret, 0, 0, 0, 'CupolaDome'));
-  g.add(mesh(new THREE.CylinderGeometry(0.205, 0.215, 0.035, 24), mats.hullDark, 0, 0.165, 0, 'CupolaRing')); // кольцо люка
-  g.add(mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.02, 20), mats.hullDark, 0, 0.192, 0, 'CupolaLid'));
-  g.add(mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.17, 8).rotateZ(Math.PI / 2), mats.metal, 0, 0.215, 0, 'CupolaHandle'));
-  // смотровые щели по кольцу (6 штук)
-  const slits = [];
-  const rho = 0.3 * Math.cos(Math.PI / 12) + 0.004;
-  for (let k = 0; k < 6; k++) {
-    slits.push(new THREE.BoxGeometry(0.075, 0.032, 0.018).translate(0, 0, rho).rotateY((k * Math.PI) / 3).translate(0, 0.06, 0));
-  }
-  g.add(mesh(mergeGeometries(slits), mats.glass, 0, 0, 0, 'CupolaSlits'));
-  return g;
-}
-
-/**
- * Круглая бронированная фара в защитной рамке с решёткой перед линзой. Локальная ось +Z смотрит наружу
- * от брони, z = 0 — плоскость крепления. Стоит на левом переднем крыле.
- */
-function createHeadlight(mats) {
-  const g = new THREE.Group();
-  g.name = 'Headlight';
-  const S = 0.3; // сторона рамки
-  const W = 0.025; // толщина стенки рамки
-  const H = 0.085; // высота рамки над плитой
-  g.add(
-    mesh(
-      mergeGeometries([
-        new THREE.BoxGeometry(S, S, 0.03).translate(0, 0, 0.015), // плита основания
-        new THREE.BoxGeometry(S, W, H).translate(0, S / 2 - W / 2, 0.03 + H / 2),
-        new THREE.BoxGeometry(S, W, H).translate(0, -(S / 2 - W / 2), 0.03 + H / 2),
-        new THREE.BoxGeometry(W, S - 2 * W, H).translate(S / 2 - W / 2, 0, 0.03 + H / 2),
-        new THREE.BoxGeometry(W, S - 2 * W, H).translate(-(S / 2 - W / 2), 0, 0.03 + H / 2),
-      ]),
-      mats.hullDark,
-      0, 0, 0, 'HeadlightFrame'
-    )
-  );
-  g.add(mesh(cylinderAlongZ(0.1, 0.1, 0.1, 20), mats.metal, 0, 0, 0.08, 'HeadlightHousing')); // корпус фары
-  g.add(mesh(cylinderAlongZ(0.075, 0.075, 0.02, 20), mats.lens, 0, 0, 0.13, 'HeadlightLens')); // линза
-  // защитная решётка: три прута перед линзой
-  const bars = [];
-  for (const dy of [-0.055, 0, 0.055]) bars.push(new THREE.BoxGeometry(0.017, 0.017, 0.02).translate(0, dy, 0.152));
-  for (const dy of [-0.02, 0.02]) bars.push(new THREE.BoxGeometry(0.02, 0.16, 0.018).translate(0, 0, 0.158).translate(0, 0, 0));
-  g.add(mesh(mergeGeometries(bars), mats.metal, 0, 0, 0, 'HeadlightGuard'));
-  return g;
-}
 
 // ═════════════════════════════ 8. СБОРКА ТАНКА ═════════════════════════════
 
-// ───────────────────────── вспомогательное: тела вращения и лофт ─────────────────────────
-
 /** Тело вращения вокруг вертикальной оси Y: profile — пары [радиус, высота от основания]. */
 function latheY(profile, segments = 32) {
-  return new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(Math.max(0, r), y)), segments);
+  const geo = new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(Math.max(0, r), y)), segments);
+  ensureOutward(geo);
+  return geo;
 }
 
 /**
@@ -696,20 +620,37 @@ function latheY(profile, segments = 32) {
  * замкнутой поверхности. Так лофт можно собирать, не выверяя порядок вершин вручную.
  */
 function ensureOutward(geo) {
+  const idx = geo.index ? geo.index.array : null;
   const p = geo.attributes.position.array;
+  const triCount = idx ? idx.length / 3 : p.length / 9;
+  const vert = (t, k) => {
+    const vi = idx ? idx[t * 3 + k] : t * 3 + k;
+    return vi * 3;
+  };
   let vol = 0;
-  for (let i = 0; i < p.length; i += 9) {
-    const ax = p[i], ay = p[i + 1], az = p[i + 2];
-    const bx = p[i + 3], by = p[i + 4], bz = p[i + 5];
-    const cx = p[i + 6], cy = p[i + 7], cz = p[i + 8];
+  for (let t = 0; t < triCount; t++) {
+    const a = vert(t, 0), b = vert(t, 1), c = vert(t, 2);
+    const ax = p[a], ay = p[a + 1], az = p[a + 2];
+    const bx = p[b], by = p[b + 1], bz = p[b + 2];
+    const cx = p[c], cy = p[c + 1], cz = p[c + 2];
     vol += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
   }
-  if (vol < 0) {
+  if (vol >= 0) return;
+  if (idx) {
+    // индексированная геометрия (латэ): разворачиваем обход треугольников, вершины не трогаем
+    for (let t = 0; t < triCount; t++) {
+      const j = t * 3;
+      const tmp = idx[j + 1];
+      idx[j + 1] = idx[j + 2];
+      idx[j + 2] = tmp;
+    }
+    geo.index.needsUpdate = true;
+  } else {
     for (let i = 0; i < p.length; i += 9) {
       for (let k = 0; k < 3; k++) {
-        const t = p[i + 3 + k];
+        const tmp = p[i + 3 + k];
         p[i + 3 + k] = p[i + 6 + k];
-        p[i + 6 + k] = t;
+        p[i + 6 + k] = tmp;
       }
     }
     geo.attributes.position.needsUpdate = true;
@@ -770,13 +711,17 @@ function loftRings(rings) {
     }
   }
   // торцы — веером от центра сечения (оба крайних сечения почти вырождены, это тонкие кромки)
-  for (const R of [rings[0], rings[rings.length - 1]]) {
+  // Торцы — веером от центра сечения. У переднего и кормового сечения обход РАЗНЫЙ: одинаковый обход дал бы
+  // на одном из торцов нормаль внутрь (так и была открыта корма в задаче 20).
+  for (let e = 0; e < 2; e++) {
+    const R = e === 0 ? rings[0] : rings[rings.length - 1];
     const pts = ringPts(R);
     const cx = pts.reduce((s, q) => s + q[0], 0) / pts.length;
     const cy = pts.reduce((s, q) => s + q[1], 0) / pts.length;
     for (let k = 0; k < pts.length; k++) {
       const k2 = (k + 1) % pts.length;
-      pos.push(cx, cy, -R.f, pts[k][0], pts[k][1], -R.f, pts[k2][0], pts[k2][1], -R.f);
+      if (e === 0) pos.push(cx, cy, -R.f, pts[k][0], pts[k][1], -R.f, pts[k2][0], pts[k2][1], -R.f);
+      else pos.push(cx, cy, -R.f, pts[k2][0], pts[k2][1], -R.f, pts[k][0], pts[k][1], -R.f);
     }
   }
   const geo = new THREE.BufferGeometry();
@@ -861,163 +806,46 @@ function makeArmorTextures() {
   return { map: mkTex(colC), bump: mkTex(bumpC) };
 }
 
-// ───────────────────────── мелкие детали ─────────────────────────
-
-/** Решётка МТО: тёмная утопленная плита, светлые тонкие планки поверх и рамка по краю. */
-function createGrille(mats, w = 0.6, d = 0.72, n = 7) {
-  const g = new THREE.Group();
-  g.name = 'EngineGrille';
-  g.add(mesh(new THREE.BoxGeometry(w, 0.02, d).translate(0, 0.012, 0), mats.grill, 0, 0, 0, 'GrilleBase'));
-  const slats = [];
-  for (let i = 0; i < n; i++) {
-    const z = -d / 2 + (d * (i + 0.5)) / n;
-    slats.push(new THREE.BoxGeometry(w - 0.07, 0.016, (d / n) * 0.52).translate(0, 0.03, z));
-  }
-  g.add(mesh(mergeGeometries(slats), mats.hullDark, 0, 0, 0, 'GrilleSlats'));
-  const frame = [
-    new THREE.BoxGeometry(w, 0.03, 0.035).translate(0, 0.026, -d / 2 + 0.018),
-    new THREE.BoxGeometry(w, 0.03, 0.035).translate(0, 0.026, d / 2 - 0.018),
-    new THREE.BoxGeometry(0.035, 0.03, d).translate(-w / 2 + 0.018, 0.026, 0),
-    new THREE.BoxGeometry(0.035, 0.03, d).translate(w / 2 - 0.018, 0.026, 0),
+/**
+ * Маска орудия: простое тело вращения вдоль оси ствола, продолжает лоб купола и уходит в него.
+ * Никаких накладных пластин и мелких деталей — только объём, из которого выходит ствол.
+ */
+function createMantlet(mats) {
+  const profile = [
+    [0.0, -0.30], [0.10, -0.30], [0.19, -0.22], [0.222, -0.12], [0.228, -0.02],
+    [0.212, 0.06], [0.175, 0.13], [0.128, 0.17], [0.115, 0.19], [0.0, 0.19],
   ];
-  g.add(mesh(mergeGeometries(frame), mats.hull, 0, 0, 0, 'GrilleFrame'));
-  return g;
-}
-
-/** Круглая крышка люка/заливной горловины на палубе: диск с буртиком и ручкой. */
-function createRoundCap(mats, r = 0.16, h = 0.035) {
-  const g = new THREE.Group();
-  g.name = 'RoundCap';
-  g.add(mesh(mergeGeometries([
-    new THREE.CylinderGeometry(r, r, h, 22).translate(0, h / 2, 0),
-    new THREE.CylinderGeometry(r * 0.55, r * 0.55, h + 0.014, 16).translate(0, h / 2 + 0.004, 0),
-  ]), mats.hullDark, 0, 0, 0, 'CapBody'));
-  g.add(mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.14, 8).rotateZ(Math.PI / 2), mats.metal, 0, h + 0.03, 0, 'CapHandle'));
-  return g;
-}
-
-/** Короб (ЗИП или снаряжение): корпус, крышка с отбортовкой и два замка. */
-function createStowageBox(mats, w = 0.3, h = 0.22, d = 0.44) {
-  const g = new THREE.Group();
-  g.name = 'StowageBox';
-  g.add(mesh(new THREE.BoxGeometry(w, h, d), mats.hullDark, 0, h / 2, 0, 'BoxBody'));
-  g.add(mesh(mergeGeometries([
-    new THREE.BoxGeometry(w + 0.03, 0.035, d + 0.03).translate(0, h + 0.014, 0),
-    new THREE.BoxGeometry(0.05, 0.05, 0.03).translate(-w * 0.25, h - 0.01, d / 2 + 0.006),
-    new THREE.BoxGeometry(0.05, 0.05, 0.03).translate(w * 0.25, h - 0.01, d / 2 + 0.006),
-  ]), mats.hull, 0, 0, 0, 'BoxLid'));
-  return g;
+  const geo = latheAlongForward(profile, 24);
+  ensureOutward(geo);
+  return mesh(geo, mats.turret, 0, 0, 0, 'Mantlet');
 }
 
 /**
- * Труба дымового гранатомёта: три трубки в ряд на опорной плите, наклонены вперёд-вверх.
- * Группа ставится так, чтобы её локальная +Z смотрела ВНУТРЬ купола (то есть по нормали к броне) —
- * тогда плита лежит на куполе заподлицо. Блок труб развёрнут в группе на tubeYaw: трубы смотрят
- * вперёд-наружу под заданным углом, а плита при этом остаётся на броне, а не висит клином.
+ * Кожух прицела наводчика: минимальная коробка с линзой впереди. Линза и узел Sight стоят на прежних местах
+ * (Sight — в 0.024 м за линзой), поэтому снайперская камера едет туда же, что и раньше.
  */
-function createSmokeCluster(mats, tubeYaw = 0) {
-  const g = new THREE.Group();
-  g.name = 'SmokeCluster';
-  // опорная плита: 1 см выступает из брони, остальное уходит внутрь купола (щели по кромке нет)
-  g.add(mesh(new THREE.BoxGeometry(0.34, 0.13, 0.14), mats.hullDark, 0, 0, 0.05, 'SmokeBase'));
-  const tubes = [];
-  for (let i = 0; i < 3; i++) {
-    const x = (i - 1) * 0.13;
-    tubes.push(
-      new THREE.CylinderGeometry(0.048, 0.048, 0.3, 12).rotateX(Math.PI / 2).translate(x, 0, -0.13),
-      new THREE.CylinderGeometry(0.058, 0.058, 0.05, 12).rotateX(Math.PI / 2).translate(x, 0, -0.27)
-    );
-  }
-  const bank = mesh(mergeGeometries(tubes), mats.metal, 0, 0, 0, 'SmokeTubes');
-  bank.rotation.y = tubeYaw;
-  g.add(bank);
-  g.rotation.x = -0.42; // наклон вперёд-вверх (трубы уже смотрят в −Z)
-  return g;
-}
-
-/** Зенитный пулемёт: турель, коробка-приёмник, тонкий ствол. Смотрит вперёд-вверх на фиксированном угле. */
-function createAAMG(mats) {
-  const g = new THREE.Group();
-  g.name = 'AAMG';
-  g.add(mesh(new THREE.CylinderGeometry(0.085, 0.1, 0.04, 14).translate(0, 0.02, 0), mats.hullDark, 0, 0, 0, 'AATurret'));
-  g.add(mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.13, 10).translate(0, 0.1, 0), mats.metal, 0, 0, 0, 'AAPost'));
-  const gun = new THREE.Group();
-  gun.name = 'AAGun';
-  gun.add(mesh(new THREE.BoxGeometry(0.075, 0.1, 0.3), mats.metal, 0, 0, 0.01, 'AAReceiver'));
-  gun.add(mesh(new THREE.CylinderGeometry(0.013, 0.016, 0.62, 8).rotateX(Math.PI / 2).translate(0, 0.008, -0.46), mats.metal, 0, 0, 0, 'AABarrel'));
-  gun.add(mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.16, 8).rotateX(Math.PI / 2).translate(0, 0.008, -0.4), mats.gun, 0, 0, 0, 'AAJacket'));
-  gun.add(mesh(new THREE.BoxGeometry(0.05, 0.12, 0.07), mats.hullDark, 0, -0.09, 0.05, 'AAGrip'));
-  gun.position.set(0, 0.16, 0);
-  gun.rotation.x = 0.24; // ствол вверх на ~14°, вперёд
-  g.add(gun);
-  return g;
-}
-
-/** Головка прицела наводчика: корпус, козырёк и линза вперёд. В линзу ставится узел Sight. */
 function createSightHead(mats) {
   const g = new THREE.Group();
   g.name = 'SightHeadGroup';
-  g.add(mesh(new THREE.BoxGeometry(0.22, 0.16, 0.3), mats.hullDark, 0, 0.08, 0, 'SightHead'));
-  g.add(mesh(new THREE.BoxGeometry(0.26, 0.035, 0.1), mats.hullDark, 0, 0.17, -0.09, 'SightHood'));
-  g.add(mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.09, 16).rotateX(Math.PI / 2).translate(0, 0.08, -0.17), mats.metal, 0, 0, 0, 'SightBarrel'));
+  g.add(mesh(new THREE.BoxGeometry(0.18, 0.18, 0.28), mats.hullDark, 0, 0.06, -0.08, 'SightHood'));
   g.add(mesh(cylinderAlongZ(0.058, 0.058, 0.024, 16), mats.glass, 0, 0.08, -0.216, 'SightLens'));
-  g.add(mesh(new THREE.BoxGeometry(0.05, 0.1, 0.04), mats.metal, 0, 0.02, -0.12, 'SightArm'));
   return g;
-}
-
-/** Буксирный крюк: плита на броне и U-образная скоба. Локальный +Z — наружу от брони. */
-function createTowHook(mats) {
-  const g = new THREE.Group();
-  g.name = 'TowHook';
-  g.add(mesh(new THREE.BoxGeometry(0.26, 0.2, 0.06), mats.hullDark, 0, 0, 0.03, 'HookPlate'));
-  g.add(mesh(mergeGeometries([
-    new THREE.BoxGeometry(0.06, 0.2, 0.05).translate(-0.1, 0, 0.13),
-    new THREE.BoxGeometry(0.06, 0.2, 0.05).translate(0.1, 0, 0.13),
-    new THREE.BoxGeometry(0.26, 0.06, 0.05).translate(0, 0.07, 0.13),
-    new THREE.BoxGeometry(0.26, 0.06, 0.05).translate(0, -0.07, 0.13),
-  ]), mats.metal, 0, 0, 0, 'HookLoop'));
-  return g;
-}
-
-/** Люк механика-водителя на верхнем лобовом листе: плита люка (эллипс) и два перископа. */
-function createDriverHatch(mats) {
-  const g = new THREE.Group();
-  g.name = 'DriverHatch';
-  g.add(mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.05, 20).scale(1, 1, 0.82), mats.hullDark, 0, 0.02, 0, 'HatchPlate'));
-  g.add(mesh(new THREE.BoxGeometry(0.1, 0.03, 0.05).translate(0, 0.05, 0.02), mats.metal, 0, 0, 0, 'HatchHandle'));
-  const per = [];
-  for (const dx of [-0.17, 0.17]) per.push(new THREE.BoxGeometry(0.16, 0.07, 0.09).translate(dx, 0.05, -0.24));
-  g.add(mesh(mergeGeometries(per), mats.hullDark, 0, 0, 0, 'Periscopes'));
-  return g;
-}
-
-/** Округлая литая маска орудия: тело вращения вдоль оси ствола, центр — на цапфах. */
-function createMantlet(mats) {
-  // Профиль уменьшен (макс. радиус 0.262 → 0.235), чтобы маска не читалась плоской пластиной на куполе,
-  // и весь меш утоплен на 0.06 м глубже в купол — кромка сливается с бронёй башни.
-  const profile = [
-    [0.09, -0.34], [0.17, -0.26], [0.215, -0.16], [0.235, -0.05], [0.229, 0.05],
-    [0.202, 0.13], [0.157, 0.19], [0.117, 0.23], [0.09, 0.245],
-  ];
-  const m = mesh(latheAlongForward(profile, 24), mats.turret, 0, 0, 0, 'Mantlet');
-  m.position.z = 0.06; // глубже в купол (пивот gunGroup и ствол не двигаются)
-  return m;
 }
 
 // ───────────────────────── сам танк ─────────────────────────
 
 /**
- * Процедурная модель советского среднего танка (ранний T-54/55 по духу): приземистый корпус с наклонным
- * нижним носовым листом, отдельным верхним лобовым листом, вертикальными бортами внизу и скошенными
- * верхними бортовыми листами; литая башня-купол (тело вращения, вытянутое вдоль оси). План корпуса
- * и колея — прежние: от них зависят круги столкновений в tankConfig.
+ * МИНИМАЛИЗМ: только крупные читаемые объёмы — корпус с наклонными листами, гладкий купол башни, башенка,
+ * два люка, гладкий ствол с манлетом и прежним дульным тормозом, ходовая с «тарельчатыми» катками,
+ * две плоские полки-крылья, две выхлопные трубы и две тёмные панели воздухозаборов. Ничего навесного.
+ * План корпуса и колея — прежние: от них зависят круги столкновений в tankConfig.
  * @param {{scale?: number, hullColor?: number, turretColor?: number}} visual — берётся из конфига танка
  * @returns {TankRig}
  */
 export function createPlaceholderTankModel(visual = {}) {
   const v = { scale: 1, hullColor: ARMOR_COLOR, turretColor: ARMOR_COLOR, ...visual };
 
-  // ── иерархия ──
+  // ── иерархия (имена узлов — контракт с tank.js) ──
   const rootTankGroup = new THREE.Group();
   rootTankGroup.name = 'rootTankGroup';
 
@@ -1025,7 +853,7 @@ export function createPlaceholderTankModel(visual = {}) {
   tracksAndWheelsGroup.name = 'tracksAndWheelsGroup';
   tracksAndWheelsGroup.scale.setScalar(v.scale);
 
-  const hullGroup = new THREE.Group(); // наклоняется; начало координат — на земле, поэтому наклон идёт «от низа»
+  const hullGroup = new THREE.Group(); // наклоняется; начало координат — на земле
   hullGroup.name = 'hullGroup';
   hullGroup.scale.setScalar(v.scale);
 
@@ -1043,8 +871,7 @@ export function createPlaceholderTankModel(visual = {}) {
   turretGroup.add(gunGroup);
   gunGroup.add(barrelGroup, muzzle);
 
-  // Броня: оливковая палитра из конфига + процедурное зерно и потёртости. roughness 0.8 / metalness 0.15 —
-  // матовый катаный металл (лента и колёса живут на своих материалах и не тронуты).
+  // Броня: одно оливковое семейство — корпус, башня и их тёмный вариант. Никаких светлых акцентов.
   const armorTex = makeArmorTextures();
   const hullMap = armorTex.map.clone(), hullBump = armorTex.bump.clone();
   for (const t of [hullMap, hullBump]) { t.needsUpdate = true; t.repeat.set(0.9, 0.9); }
@@ -1055,21 +882,17 @@ export function createPlaceholderTankModel(visual = {}) {
   const hullColor = new THREE.Color(v.hullColor);
   const mats = {
     hull: standardMat(v.hullColor, armorOpts(hullMap, hullBump)),
-    hullDark: standardMat(hullColor.clone().multiplyScalar(0.79), armorOpts(hullMap, hullBump)), // «ванна» и кронштейны
+    hullDark: standardMat(hullColor.clone().multiplyScalar(0.79), armorOpts(hullMap, hullBump)), // тёмный тон того же семейства
     turret: standardMat(v.turretColor, armorOpts(turretMap, turretBump)),
-    metal: standardMat(0x2a2d26, { metalness: 0.3, roughness: 0.6, flatShading: true }),
-    gun: standardMat(0x3a3f33, { metalness: 0.35, roughness: 0.55, flatShading: true }),
-    // гусеницы и колёса
-    tyre: standardMat(0x121311, { roughness: 0.98 }), // резиновые бандажи — самые тёмные детали
-    steel: standardMat(0x5b5f55, { metalness: 0.55, roughness: 0.45 }),
-    hubDisc: standardMat(0x49523c, { flatShading: true, metalness: 0.3, roughness: 0.6 }), // диск катка — в семью корпуса
-    hub: standardMat(0x7b7f6b, { flatShading: true, metalness: 0.35, roughness: 0.5 }), // светлая ступица/болты — малый акцент
-    sprocket: standardMat(0x33372c, { flatShading: true, metalness: 0.5, roughness: 0.55 }), // гладкий венец ведущего колеса
-    // детали силуэта
-    spare: standardMat(0x2d2f29, { metalness: 0.65, roughness: 0.5, flatShading: true }),
-    grill: standardMat(0x23281c, { metalness: 0.45, roughness: 0.75 }), // плита решёток МТО (не «чёрная наклейка»)
-    lens: standardMat(0xe6e0b5, { roughness: 0.25, metalness: 0.2, emissive: 0x3d3a22, flatShading: true }),
-    glass: standardMat(0x07090a, { roughness: 0.2, metalness: 0.6 }),
+    gun: standardMat(0x3a3f33, { metalness: 0.3, roughness: 0.6, flatShading: true }),
+    metal: standardMat(0x2a2d26, { metalness: 0.3, roughness: 0.65, flatShading: true }), // выхлоп
+    grill: standardMat(0x23281c, { metalness: 0.35, roughness: 0.8 }), // плоские панели воздухозаборов
+    glass: standardMat(0x07090a, { roughness: 0.2, metalness: 0.6 }), // линза прицела и дульное отверстие
+    // колёса: три приглушённых тона одного семейства + тёмные углубления
+    rim: standardMat(0x4d5541, { flatShading: true, metalness: 0.2, roughness: 0.62 }), // обод — на полтона светлее диска
+    disc: standardMat(0x424b35, { flatShading: true, metalness: 0.2, roughness: 0.7 }), // тарелка — в тон корпусу
+    hub: standardMat(0x47503a, { flatShading: true, metalness: 0.2, roughness: 0.66 }), // ступица — средний тон
+    recess: standardMat(0x2e3428, { flatShading: true, metalness: 0.15, roughness: 0.85 }), // углубления — темнее диска
   };
 
   // ─────────── гусеницы и колёса (не наклоняются) ───────────
@@ -1079,220 +902,74 @@ export function createPlaceholderTankModel(visual = {}) {
   tracksAndWheelsGroup.add(trackL.group, trackR.group);
 
   // ─────────── корпус ───────────
-  // Сечения от носа к корме. Вертикальный борт до SIDE_KNEE, выше — скошенный верхний бортовой лист
-  // до кромки палубы (DECK_HALF_W). Нос и корма сходятся почти в кромку: между сечениями получаются
-  // наклонный нижний носовой лист и наклонный кормовой лист.
+  // Сечения от носа к корме: вертикальный борт до SIDE_KNEE, выше — скошенный верхний лист до кромки палубы.
+  // Кормовое сечение доходит ДО ДНИЩА (yBot = BELLY): кормовой лист замкнут до низа, поперечной полосы и щели нет,
+  // а днище непрерывно от носа до кормы на одной высоте.
   const hullRings = [
     { f: NOSE_F, Wlow: HULL_W / 2, yBot: BELLY, yMid: BELLY + 0.02, Wtop: HULL_W / 2 - 0.04, yTop: BELLY + 0.04 },
     { f: GLACIS_BOT_F, Wlow: HULL_W / 2, yBot: BELLY, yMid: GLACIS_BOT_Y, Wtop: 1.04, yTop: GLACIS_BOT_Y },
     { f: GLACIS_TOP_F, Wlow: HULL_W / 2, yBot: BELLY, yMid: SIDE_KNEE, Wtop: DECK_HALF_W, yTop: DECK },
     { f: -1.55, Wlow: HULL_W / 2, yBot: BELLY, yMid: SIDE_KNEE, Wtop: DECK_HALF_W, yTop: DECK },
     { f: -TAIL_Z_IN, Wlow: HULL_W / 2 - 0.01, yBot: BELLY, yMid: SIDE_KNEE, Wtop: DECK_HALF_W, yTop: DECK },
-    // КОРМА: f отрицательный, потому что loftRings ставит z = -f. Раньше знак был положительным — сечение уезжало
-    // на нос, кормовой лист не замыкался и задний торец был открыт (видно внутрь корпуса).
-    { f: -TAIL_Z_OUT, Wlow: HULL_W / 2 - 0.05, yBot: BELLY + 0.22, yMid: BELLY + 0.26, Wtop: DECK_HALF_W - 0.01, yTop: TAIL_Y_BOT },
+    { f: -TAIL_Z_OUT, Wlow: HULL_W / 2 - 0.05, yBot: BELLY, yMid: BELLY + 0.04, Wtop: DECK_HALF_W - 0.01, yTop: TAIL_Y_BOT },
   ];
   hullGroup.add(mesh(loftRings(hullRings), mats.hull, 0, 0, 0, 'HullBody'));
 
-  // Верхний лобовой лист — ОТДЕЛЬНАЯ фасонная пластина поверх скоса корпуса: на 2 см шире корпуса с каждого
-  // борта, с фаской по контуру и своей толщиной, поэтому читается накладным листом, а не гранью объёма.
+  // Люк механика-водителя: простая плоская пластина на верхнем лобовом листе.
   {
-    const len = Math.hypot(GLACIS_BOT_F - GLACIS_TOP_F, DECK - GLACIS_BOT_Y); // длина листа по скосу
-    const plate = extrudePlan(
-      [
-        [-HULL_W / 2 - 0.02, 0], [-HULL_W / 2 - 0.02, len * 0.82], [-HULL_W / 2 + 0.12, len],
-        [HULL_W / 2 - 0.12, len], [HULL_W / 2 + 0.02, len * 0.82], [HULL_W / 2 + 0.02, 0],
-      ],
-      0.05,
-      0.02
-    );
-    // extrudePlan: план → вверх; поворачиваем на угол скоса так, чтобы −Z смотрел вверх-назад по листу
-    const ang = Math.atan2(DECK - GLACIS_BOT_Y, GLACIS_BOT_F - GLACIS_TOP_F); // ≈ 25°
-    plate.rotateX(Math.PI - ang);
-    const nz = Math.sin(ang), ny = Math.cos(ang); // нормаль листа (вперёд-вверх)
-    const p = mesh(plate, mats.hull, 0, GLACIS_BOT_Y + ny * 0.03, -GLACIS_BOT_F + nz * 0.03, 'GlacisPlate');
-    hullGroup.add(p);
-    // стык листов: тонкий валик сварного шва по кромке (в тон брони, без «деколей»)
-    const seam = mesh(new THREE.CylinderGeometry(0.022, 0.022, HULL_W - 0.06, 8).rotateZ(Math.PI / 2), mats.hullDark,
-      0, GLACIS_BOT_Y + 0.02, -GLACIS_BOT_F + 0.02, 'GlacisSeam');
-    hullGroup.add(seam);
-  }
-
-  // Люк механика-водителя на верхнем лобовом листе (слева) + перископы.
-  {
-    const g = createDriverHatch(mats);
-    const t = 0.42; // положение по листу: 0 — низ, 1 — верх
+    const t = 0.45; // положение по листу: 0 — низ, 1 — верх
     const f = GLACIS_BOT_F + (GLACIS_TOP_F - GLACIS_BOT_F) * t;
     const y = GLACIS_BOT_Y + (DECK - GLACIS_BOT_Y) * t;
-    const ang = Math.atan2(DECK - GLACIS_BOT_Y, GLACIS_BOT_F - GLACIS_TOP_F);
-    g.position.set(-0.62, y + 0.03, -f);
-    g.rotation.x = -ang;
-    hullGroup.add(g);
+    const ang = Math.atan2(DECK - GLACIS_BOT_Y, GLACIS_BOT_F - GLACIS_TOP_F); // наклон листа ≈ 25°
+    const plate = box(0.56, 0.03, 0.46, mats.hullDark, -0.58, y + 0.012, -f, 'DriverHatch');
+    plate.rotation.x = -ang;
+    hullGroup.add(plate);
   }
 
-  // Кормовой лист: наклонная плита (между z = TAIL_Z_IN и z = TAIL_Z_OUT) с выхлопными патрубками,
-  // буксирными крюками, задними фонарями в рамках и монтажной планкой. Посадки — по фактическому наклону
-  // листа (tailZAt), патрубки выходят из плиты по её нормали, а не висят в воздухе.
+  // Корма: две простые выхлопные трубы, выходят из плиты по её нормали (без фланцев и планок).
   {
-    const place = (geo, sx, y) => {
-      const g = geo.clone();
-      g.applyMatrix4(new THREE.Matrix4().makeRotationX(-TAIL_ANG)); // локальный +Z → нормаль листа
-      g.translate(sx, y, 0);
-      return g;
-    };
-    // выхлопные патрубки: труба 0.34 + фланец на листе; 2/3 длины снаружи
     const pipes = [];
     for (const sx of [-1, 1]) {
-      const y = 1.05, z = tailZAt(y);
-      const parts = mergeGeometries([
-        cylinderAlongZ(0.066, 0.072, 0.34, 12).translate(0, 0, 0.1),
-        cylinderAlongZ(0.098, 0.098, 0.04, 14).translate(0, 0, 0.012),
-      ]);
-      const g = parts.clone();
-      g.applyMatrix4(new THREE.Matrix4().makeRotationX(-TAIL_ANG));
-      g.translate(sx * 0.62, y, z);
-      pipes.push(g);
+      const y = 1.02, z = tailZAt(y);
+      const geo = cylinderAlongZ(0.07, 0.07, 0.30, 14);
+      geo.applyMatrix4(new THREE.Matrix4().makeRotationX(-TAIL_ANG)); // ось → нормаль листа
+      geo.translate(sx * 0.6, y, z + 0.06);
+      pipes.push(geo);
     }
     hullGroup.add(mesh(mergeGeometries(pipes), mats.metal, 0, 0, 0, 'Exhaust'));
-    // монтажная планка между крюками — лежит на листе, повторяя его наклон
-    {
-      const y = 0.95;
-      const rail = box(0.9, 0.07, 0.05, mats.hullDark, 0, y, tailZAt(y) + 0.02, 'RearBracket');
-      rail.rotation.x = -TAIL_ANG;
-      hullGroup.add(rail);
-    }
-    // буксирные крюки — зеркально передним, на тот же наклон листа
-    for (const sx of [-1, 1]) {
-      const y = 0.86;
-      const hook = createTowHook(mats);
-      hook.position.set(sx * 0.5, y, tailZAt(y));
-      alignToNormal(hook, TAIL_NY, TAIL_NZ);
-      hullGroup.add(hook);
-    }
-    // задние фонари в рамках (по бортам плиты)
-    for (const sx of [-1, 1]) {
-      const y = 1.2, z = tailZAt(y);
-      const g = new THREE.Group();
-      g.name = 'RearLamp';
-      g.add(mesh(cylinderAlongZ(0.05, 0.056, 0.075, 12).translate(0, 0, 0.03), mats.metal, 0, 0, 0, 'LampBody'));
-      g.add(mesh(cylinderAlongZ(0.04, 0.04, 0.02, 12).translate(0, 0, 0.078), mats.glass, 0, 0, 0, 'LampGlass'));
-      g.add(mesh(mergeGeometries([
-        new THREE.BoxGeometry(0.018, 0.13, 0.018).translate(-0.062, 0, 0.088),
-        new THREE.BoxGeometry(0.018, 0.13, 0.018).translate(0.062, 0, 0.088),
-        new THREE.BoxGeometry(0.142, 0.018, 0.018).translate(0, 0.058, 0.088),
-        new THREE.BoxGeometry(0.142, 0.018, 0.018).translate(0, -0.058, 0.088),
-        new THREE.BoxGeometry(0.02, 0.05, 0.05).translate(-0.07, 0, 0.03),
-        new THREE.BoxGeometry(0.02, 0.05, 0.05).translate(0.07, 0, 0.03),
-      ]), mats.hullDark, 0, 0, 0, 'LampGuard'));
-      g.position.set(sx * 0.92, y, z);
-      alignToNormal(g, TAIL_NY, TAIL_NZ);
-      hullGroup.add(g);
-    }
-    void place;
   }
 
-  // Буксирные крюки на нижнем носовом листе.
+  // Палуба МТО: две плоские тёмные панели воздухозаборов вровень с палубой.
   for (const sx of [-1, 1]) {
-    const hook = createTowHook(mats);
-    const y = BELLY + 0.2;
-    const f = NOSE_F - (y - BELLY) * 0.45;
-    const ang = Math.atan2(GLACIS_BOT_Y - BELLY, NOSE_F - GLACIS_BOT_F);
-    hook.position.set(sx * 0.74, y, -f);
-    hook.rotation.set(-ang, 0, 0);
-    hullGroup.add(hook);
+    hullGroup.add(box(0.62, 0.02, 0.72, mats.grill, sx * 0.45, DECK - 0.008, 1.42, 'DeckIntake'));
   }
 
-  // Крыша МТО: две решётки и круглые крышки. Палуба за башней.
-  {
-    const gxF = 0.45;
-    for (const sx of [-1, 1]) {
-      const gr = createGrille(mats, 0.62, 0.72, 7);
-      gr.position.set(sx * gxF, DECK, 1.42);
-      hullGroup.add(gr);
-    }
-    hullGroup.add(createRoundCap(mats, 0.15).translateX(-0.52).translateY(DECK).translateZ(1.94));
-    hullGroup.add(createRoundCap(mats, 0.12).translateX(0.52).translateY(DECK).translateZ(1.94));
-    hullGroup.add(createRoundCap(mats, 0.1).translateX(0).translateY(DECK).translateZ(0.86));
-  }
-
-  // Опорное кольцо башни под литым куполом.
+  // Опорное кольцо башни: совпадает по радиусу с юбкой купола — щели под башней нет.
   hullGroup.add(
-    mesh(new THREE.CylinderGeometry(RING_R, RING_R + 0.05, RING_H + 0.01, 32), mats.hullDark, 0, DECK + RING_H / 2 - 0.005, TURRET_DZ, 'TurretRing')
+    mesh(new THREE.CylinderGeometry(0.955, 0.9, RING_H + 0.01, 40), mats.hull, 0, DECK + RING_H / 2, TURRET_DZ, 'TurretRing')
   );
 
-  // ── крылья, брызговики, фара, трос (на шасси, чтобы не резались с гусеницей) ──
-  const fenderIn = HULL_W / 2 - FENDER_UNDERLAP;
-  const fenderOut = TRACK_X + TRACK_W / 2;
-  const fenderTop = FENDER_Y + FENDER_T / 2;
-  const fenderEdge = fenderOut + SKIRT_OFFSET;
-  const fenderMidX = (fenderIn + fenderEdge) / 2;
-  for (const sx of [-1, 1]) {
-    tracksAndWheelsGroup.add(box(fenderEdge - fenderIn, FENDER_T, TRACK_L, mats.hull, sx * fenderMidX, FENDER_Y, 0, 'Fender'));
-    // отбортовка по внешнему краю полки
-    tracksAndWheelsGroup.add(box(0.028, 0.11, TRACK_L, mats.hull, sx * (fenderEdge - 0.014), FENDER_Y - 0.045, 0, 'FenderLip'));
-    // брызговики: передний и задний, под углом вниз
-    const flapLen = 0.34;
-    const flapW = TRACK_W + 0.22;
-    const a = 0.6; // ~34° вниз
-    const front = box(flapW, 0.035, flapLen, mats.hullDark, sx * fenderMidX, fenderTop - 0.04 - (flapLen / 2) * Math.sin(a), -TRACK_L / 2 - (flapLen / 2) * Math.cos(a) + 0.02, 'MudguardFront');
-    front.rotation.x = -a;
-    tracksAndWheelsGroup.add(front);
-    // задний брызговик: короче, уже и по центру гусеницы — висит с задней кромки крыла, а не «доской» за габаритом
-    const aRear = 0.85, rearLen = 0.22, rearW = TRACK_W - 0.02;
-    const rear = box(rearW, 0.035, rearLen, mats.hullDark, sx * TRACK_X,
-      fenderTop - 0.04 - (rearLen / 2) * Math.sin(aRear), TRACK_L / 2 + 0.01 - (rearLen / 2) * Math.cos(aRear), 'MudguardRear');
-    rear.rotation.x = aRear;
-    tracksAndWheelsGroup.add(rear);
-    // Трос вдоль борта: три сегмента с лёгким провисом впритык к верхнему бортовому листу + три хомута,
-    // которыми он притянут к броне (раньше это была ровная палка с незакреплёнными концами).
-    const sideXAt = (y) => HULL_W / 2 - ((HULL_W / 2 - DECK_HALF_W) * (y - SIDE_KNEE)) / (DECK - SIDE_KNEE);
-    const cablePt = (z, y) => new THREE.Vector3(sx * (sideXAt(y) + 0.045), y, z);
-    const cPts = [cablePt(-1.55, 1.2), cablePt(-0.55, 1.15), cablePt(0.55, 1.15), cablePt(1.55, 1.2)];
-    const cableYAt = (z) => {
-      for (let i = 0; i < cPts.length - 1; i++) {
-        const a0 = cPts[i], b0 = cPts[i + 1];
-        if (z >= a0.z && z <= b0.z) return a0.y + ((b0.y - a0.y) * (z - a0.z)) / (b0.z - a0.z);
-      }
-      return cPts[0].y;
-    };
-    const cableGeo = [];
-    for (let i = 0; i < cPts.length - 1; i++) cableGeo.push(tubeBetween(cPts[i], cPts[i + 1], 0.028));
-    const clamps = [];
-    for (const z of [-1.05, 0, 1.05]) {
-      const y = cableYAt(z);
-      cableGeo.push(tubeBetween(new THREE.Vector3(sx * (sideXAt(y) + 0.045), y, z - 0.035),
-        new THREE.Vector3(sx * (sideXAt(y) + 0.045), y, z + 0.035), 0.042)); // обойма вокруг троса
-      clamps.push(new THREE.BoxGeometry(0.1, 0.07, 0.05).translate(sx * (sideXAt(y) + 0.02), y - 0.015, z)); // лапка к броне
-    }
-    tracksAndWheelsGroup.add(mesh(mergeGeometries(cableGeo), mats.metal, 0, 0, 0, 'TowCable'));
-    tracksAndWheelsGroup.add(mesh(mergeGeometries(clamps), mats.hullDark, 0, 0, 0, 'CableClamps'));
-  }
-  // фара на левом переднем крыле с защитой (решётка из трёх прутьев перед линзой)
+  // Полки-крылья: простые плоские, вровень с торцами гусениц (без отбортовки и брызговиков).
   {
-    const lampX = -(fenderMidX + 0.1);
-    const lampZ = -TRACK_L / 2 + 0.5;
-    const lamp = createHeadlight(mats);
-    lamp.position.set(lampX, fenderTop + 0.2, lampZ);
-    lamp.rotation.y = Math.PI; // локальная ось +Z (в которую смотрит линза) разворачивается вперёд, к носу
-    tracksAndWheelsGroup.add(lamp);
-    tracksAndWheelsGroup.add(box(0.09, 0.24, 0.09, mats.hullDark, lampX, fenderTop + 0.1, lampZ + 0.04, 'HeadlightPost'));
-    tracksAndWheelsGroup.add(box(0.16, 0.03, 0.16, mats.hullDark, lampX, fenderTop + 0.015, lampZ, 'HeadlightPad'));
+    const fenderIn = HULL_W / 2 - FENDER_UNDERLAP;
+    const fenderOut = TRACK_X + TRACK_W / 2;
+    const fenderMidX = (fenderIn + fenderOut) / 2;
+    for (const sx of [-1, 1]) {
+      tracksAndWheelsGroup.add(
+        box(fenderOut - fenderIn, FENDER_T, TRACK_L, mats.hull, sx * fenderMidX, FENDER_Y, 0, 'Fender')
+      );
+    }
   }
 
   // ─────────── башня ───────────
-  // Литой купол: тело вращения с профилем «плоское основание → выпуклый купол → плоская крыша»,
-  // вытянутое вдоль оси танка (масштаб меша по длине 1.15).
   turretGroup.position.set(0, RING_TOP, TURRET_DZ);
   const ROOF = TURRET_H;
-  // Плоское основание → выпуклый купол → плоская крыша. Наибольшая ширина на 1/3 высоты, к крыше
-  // купол быстро сходится — силуэт приземистый, как у литой башни, а не «яйцо».
   const TURRET_PROFILE = [
     [0.0, 0.0], [0.94, 0.0], [1.02, 0.03], [1.08, 0.1], [1.09, 0.2],
     [1.06, 0.29], [0.99, 0.37], [0.88, 0.44], [0.75, 0.5], [0.6, TURRET_H], [0.0, TURRET_H],
   ];
   {
-    // Тело вращения + сужение к носу: у литой башни лобовая часть заметно уже кормовой, от этого
-    // силуэт сверху читается как капля/почка, а не как правильный эллипс.
+    // Гладкий литой купол: тело вращения + сужение к носу (силуэт сверху — «капля», а не эллипс).
     const geo = latheY(TURRET_PROFILE, 56);
     const pos = geo.attributes.position;
     const rMax = 1.09;
@@ -1309,116 +986,42 @@ export function createPlaceholderTankModel(visual = {}) {
     dome.scale.z = TURRET_SCALE_Z;
     turretGroup.add(dome);
     // юбка погона: кольцо под куполом, чтобы низ башни не висел в воздухе
-    turretGroup.add(mesh(new THREE.CylinderGeometry(0.96, 0.93, 0.05, 40), mats.turret, 0, 0.015, 0, 'TurretSkirt'));
+    turretGroup.add(mesh(new THREE.CylinderGeometry(0.94, 0.93, 0.05, 40), mats.turret, 0, 0.015, 0, 'TurretSkirt'));
   }
 
-  // Командирская башенка слева-сзади (низкий цилиндр-купол с кольцом люка и ручкой).
+  // Командирская башенка: простой купол с плоской крышкой (без пулемёта, щелей и ручек).
   {
-    const cup = createCupola(mats);
+    const cup = new THREE.Group();
+    cup.name = 'Cupola';
+    cup.add(mesh(latheY([[0.31, -0.05], [0.3, 0.0], [0.31, 0.03], [0.3, 0.07], [0.27, 0.105], [0.24, 0.13], [0.16, 0.145], [0.0, 0.15]], 28),
+      mats.turret, 0, 0, 0, 'CupolaDome'));
+    cup.add(mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.02, 26), mats.turret, 0, 0.158, 0, 'CupolaLid'));
     cup.position.set(-0.34, ROOF, 0.24);
     turretGroup.add(cup);
-    // зенитный пулемёт на турели башенки
-    const aa = createAAMG(mats);
-    aa.position.set(-0.34, ROOF + 0.16, 0.24);
-    turretGroup.add(aa);
   }
 
-  // Люк заряжающего справа: плоский диск с ручкой.
-  {
-    turretGroup.add(mesh(new THREE.CylinderGeometry(0.25, 0.26, 0.05, 22), mats.turret, 0.34, ROOF + 0.02, 0.32, 'LoaderHatch'));
-    turretGroup.add(mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.24, 8).rotateZ(Math.PI / 2), mats.metal, 0.3, ROOF + 0.075, 0.32, 'LoaderHandle'));
-  }
+  // Плоский люк наводчика на крыше (справа).
+  turretGroup.add(mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.07, 26), mats.turret, 0.34, ROOF + 0.005, 0.32, 'LoaderHatch'));
 
-  // Прицел наводчика слева-спереди на крыше: корпус + линза вперёд, узел Sight — у линзы.
+  // Прицел наводчика: минимальный кожух + линза. Узел Sight — на прежнем месте (0.024 м за линзой).
   {
     const head = createSightHead(mats);
     head.position.set(-0.44, ROOF, -0.34);
     turretGroup.add(head);
     const sight = new THREE.Object3D();
     sight.name = 'Sight';
-    sight.position.set(-0.44, ROOF + 0.08, -0.34 - 0.24); // 6 мм перед линзой
+    sight.position.set(-0.44, ROOF + 0.08, -0.34 - 0.24);
     turretGroup.add(sight);
   }
 
-  // Кластеры дымовых гранатомётов: 3 трубки на бортах носа башни. Опорная плита ставится В ТОЧКУ КУПОЛА
-  // (та же формула, что и у геометрии: профиль → сужение к носу → масштаб по Z), поэтому она лежит на броне,
-  // а не висит «ушами»; разворот мягкий (±0.32 рад вместо ±0.55).
-  {
-    const domeSurface = (theta, y) => {
-      let R = 0;
-      for (let i = 1; i < TURRET_PROFILE.length; i++) {
-        const [r0, y0] = TURRET_PROFILE[i - 1], [r1, y1] = TURRET_PROFILE[i];
-        if (y >= y0 && y <= y1) { R = y1 - y0 > 1e-9 ? r0 + (r1 - r0) * ((y - y0) / (y1 - y0)) : r1; break; }
-      }
-      const x0 = R * Math.cos(theta), z0 = R * Math.sin(theta);
-      const taper = z0 < 0 ? 1 - 0.24 * Math.pow(Math.min(1, -z0 / 1.09), 1.4) : 1;
-      return new THREE.Vector3(x0 * taper, y, z0 * TURRET_SCALE_Z);
-    };
-    const TH = Math.PI + 0.95; // параметр сечения: левый борт носа купола (x < 0, z < 0)
-    const pL = domeSurface(TH, 0.22);
-    // нормаль к куполу в этой точке (численно, по соседним точкам сечения) — по ней ставим плиту
-    const e = 0.02;
-    const a1 = domeSurface(TH - e, 0.22), a2 = domeSurface(TH + e, 0.22);
-    let nx = -(a2.z - a1.z), nz = a2.x - a1.x;
-    const nl = Math.hypot(nx, nz);
-    nx /= nl; nz /= nl;
-    if (nx * pL.x + nz * pL.z < 0) { nx = -nx; nz = -nz; } // нормаль наружу — от оси башни
-    const yawL = Math.atan2(-nx, -nz); // локальная +Z группы → внутрь купола (плита заподлицо)
-    for (const sx of [-1, 1]) {
-      const yaw = sx < 0 ? yawL : -yawL; // плита по нормали к броне
-      // трубы смотрят вперёд-наружу ровно на ±0.32 от оси танка: блок труб доворачивается в группе
-      const cl = createSmokeCluster(mats, -sx * 0.32 - yaw);
-      cl.position.set(sx * Math.abs(pL.x), pL.y, pL.z);
-      cl.rotation.y = yaw;
-      turretGroup.add(cl);
-    }
-  }
-
-  // Ящики ЗИП/снаряжения на бортах башни сзади.
-  for (const sx of [-1, 1]) {
-    const b = createStowageBox(mats, 0.34, 0.21, 0.4);
-    b.position.set(sx * 0.55, 0.16, 0.9);
-    b.rotation.y = -sx * 0.46;
-    turretGroup.add(b);
-  }
-
-  // Антенна у кормы башни: тонкая, высокая, слегка назад — сзади прицела, вид из оптики не перекрывает.
-  {
-    turretGroup.add(box(0.1, 0.09, 0.1, mats.metal, -0.3, ROOF + 0.045, 0.6, 'AntennaBase'));
-    const ant = mesh(new THREE.CylinderGeometry(0.008, 0.018, 1.75, 6), mats.metal, -0.3, ROOF + 0.93, 0.61, 'Antenna');
-    ant.rotation.x = 0.06;
-    turretGroup.add(ant);
-  }
-
   // ─────────── орудие ───────────
-  // Цапфы: на уровне оси канала ствола, у передней поверхности купола (масштаб по Z учтён).
   const pivotY = 0.26;
   const domeR = 1.086; // радиус профиля купола на высоте цапф
   gunGroup.position.set(0, pivotY, -domeR * TURRET_SCALE_Z + 0.05);
   gunGroup.add(createMantlet(mats)); // маска — не откатывается
 
-  // Ствол: казённик 0.11 → дуло 0.075, три конические теплозащитные муфты, эжектор на 57 % длины,
-  // прежний двухкамерный дульный тормоз. Всё орудие — в barrelGroup (откат уносит тормоз и муфты).
-  barrelGroup.add(mesh(cylinderAlongForward(0.075, 0.11, BARREL_L, 18), mats.gun, 0, 0, -BARREL_START, 'BarrelTube'));
-  {
-    // три конические теплозащитные муфты: каждая чуть толще ствола и сужается к дулу
-    const rAt = (t) => 0.11 + (0.075 - 0.11) * t; // радиус ствола в долях длины
-    const at = [0.19, 0.4, 0.72];
-    const lens = [0.42, 0.34, 0.3];
-    for (let i = 0; i < 3; i++) {
-      const t0 = at[i] - lens[i] / 2 / BARREL_L;
-      const t1 = at[i] + lens[i] / 2 / BARREL_L;
-      // конус: у казённика толще, к дулу тоньше; передний торец уходит внутрь ствола (без щели)
-      const geo = cylinderAlongForward(rAt(t1) + 0.006, rAt(t0) + 0.05, lens[i], 18);
-      barrelGroup.add(mesh(geo, mats.gun, 0, 0, -(BARREL_START + at[i] * BARREL_L - lens[i] / 2), 'ThermalSleeve'));
-    }
-    // эжектор на 55–60 % длины ствола: конус–цилиндр–конус с буртиками
-    const ejector = [[0.088, 0], [0.126, 0.035], [0.126, 0.072], [0.146, 0.1], [0.146, 0.42], [0.126, 0.448], [0.126, 0.485], [0.088, 0.52]];
-    const eCenter = 0.57 * BARREL_L; // 1.68 м от начала ствола
-    barrelGroup.add(
-      mesh(latheAlongForward(ejector, 20), mats.gun, 0, 0, -(BARREL_START + eCenter - 0.26), 'Ejector')
-    );
-  }
+  // Ствол: гладкая труба ОДНИМ сужением от казённика к дулу, прежний дульный тормоз. Без чехлов и эжектора.
+  barrelGroup.add(mesh(cylinderAlongForward(0.075, 0.11, BARREL_L, 20), mats.gun, 0, 0, -BARREL_START, 'BarrelTube'));
   const brake = createMuzzleBrake(mats);
   brake.position.set(0, 0, -(BARREL_START + BARREL_L - (BRAKE_L - 0.06)));
   barrelGroup.add(brake);
