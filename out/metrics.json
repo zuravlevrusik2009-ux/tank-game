@@ -1,0 +1,148 @@
+{
+  "aim": {
+    "gun_pitch_max_deg": 18.0,
+    "gun_pitch_min_deg": -8.0,
+    "gun_rate_deg_s": 20.0,
+    "turret_rate_deg_s": 35.0,
+    "turret_time_to_120s": 3.42
+  },
+  "drive": {
+    "curve": [
+      [
+        0.5,
+        3.0
+      ],
+      [
+        1.0,
+        6.0
+      ],
+      [
+        1.5,
+        9.0
+      ],
+      [
+        2.0,
+        12.0
+      ],
+      [
+        2.5,
+        15.0
+      ],
+      [
+        3.0,
+        18.0
+      ],
+      [
+        3.5,
+        20.0
+      ],
+      [
+        4.0,
+        20.0
+      ],
+      [
+        4.5,
+        20.0
+      ],
+      [
+        5.0,
+        20.0
+      ]
+    ],
+    "dist_5s": 66.83,
+    "pivot": {
+      "belt_left_travel_m": -1.95,
+      "belt_right_travel_m": 1.95,
+      "heading_deg_2_5s": 87.6,
+      "left_speed": -0.8,
+      "right_speed": 0.8,
+      "samples": [
+        [
+          0.5,
+          15.6
+        ],
+        [
+          1.0,
+          33.6
+        ],
+        [
+          1.5,
+          51.6
+        ],
+        [
+          2.0,
+          69.6
+        ],
+        [
+          2.5,
+          87.6
+        ]
+      ],
+      "wheel_left_drot": 7.499,
+      "wheel_right_drot": -7.499,
+      "yaw_rate_deg_s": 36.0
+    },
+    "stop_time": 2.23,
+    "turn_on_move": {
+      "radius_m": 33.3,
+      "v": 20.0,
+      "v_after_4s": 20.0,
+      "yaw_deg_s": 34.4
+    },
+    "v_max": 20.0
+  },
+  "fps": {
+    "gpu": "llvmpipe (LLVM 19.1.7, 256 bits)",
+    "meshes": 40,
+    "msaa2": 6.3,
+    "msaa_off": 6.0,
+    "renderer": "forward_plus",
+    "size": [
+      1280.0,
+      760.0
+    ]
+  },
+  "gun": {
+    "brake_front_z": -3.0,
+    "clearance_mm_turret0": 28.7572344278884,
+    "clearance_mm_turret45": 7.51967680656307,
+    "lens_local_z": -0.25,
+    "muzzle_to_cut": 0.0,
+    "pivot_to_muzzle": 3.0,
+    "sight_local": [
+      0.0,
+      0.0,
+      -0.25
+    ],
+    "sight_to_lens": 0.185000061988831
+  },
+  "shots": [
+    "00_game_view",
+    "01_front34",
+    "02_side",
+    "03_rear34",
+    "04_rear",
+    "05_top",
+    "06_front_low",
+    "07_turret45_gun-8",
+    "08_turret45_low"
+  ],
+  "sizes": {
+    "belt_len": 16.9166807038355,
+    "cupola_top_y": 1.99000000953674,
+    "deck_y": 1.35000002384186,
+    "hull_belly": 0.449999988079071,
+    "hull_len": 4.59999990463257,
+    "hull_width": 2.70000004768372,
+    "meshes": 40,
+    "track_len": 4.90970897674561,
+    "track_total_width": 3.0,
+    "turret_h": 0.5,
+    "turret_len": 2.20000004768372,
+    "turret_roof_y": 1.85000002384186,
+    "turret_width": 1.79999995231628,
+    "whole_height": 2.00500011444092,
+    "whole_len": 6.47544574737549,
+    "whole_width": 3.0
+  }
+}

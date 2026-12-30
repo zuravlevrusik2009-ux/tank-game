@@ -1,0 +1,16 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://scripts/polygon.gd" id="1_poly"]
+[ext_resource type="PackedScene" path="res://scenes/tank.tscn" id="2_tank"]
+[ext_resource type="Script" path="res://scripts/tank_camera.gd" id="3_cam"]
+
+[node name="Main" type="Node3D"]
+
+[node name="Polygon" type="Node3D" parent="."]
+script = ExtResource("1_poly")
+
+[node name="Tank" parent="." instance=ExtResource("2_tank")]
+
+[node name="TankCamera" type="Node3D" parent="."]
+script = ExtResource("3_cam")
+target_path = NodePath("../Tank")

@@ -1,0 +1,8 @@
+{
+  "idle_frames_per_s": 145.2,
+  "physics_ms_per_step": 0.47,
+  "physics_seconds": 9.992,
+  "physics_steps": 600,
+  "renderer": "forward_plus",
+  "speed": 20.0
+}

@@ -1,0 +1,29 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/tank.gd" id="1_tank"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_hull"]
+size = Vector3(2.7, 1.35, 4.6)
+
+[node name="Tank" type="CharacterBody3D"]
+script = ExtResource("1_tank")
+
+[node name="Collision" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.675, 0)
+shape = SubResource("BoxShape3D_hull")
+
+[node name="Hull" type="Node3D" parent="."]
+
+[node name="Turret" type="Node3D" parent="Hull"]
+
+[node name="Gun" type="Node3D" parent="Hull/Turret"]
+
+[node name="Barrel" type="Node3D" parent="Hull/Turret/Gun"]
+
+[node name="Muzzle" type="Marker3D" parent="Hull/Turret/Gun"]
+
+[node name="Sight" type="Marker3D" parent="Hull/Turret/Gun"]
+
+[node name="TrackLeft" type="Node3D" parent="."]
+
+[node name="TrackRight" type="Node3D" parent="."]
